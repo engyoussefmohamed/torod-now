@@ -61,7 +61,7 @@ class _AccountTabState extends State<AccountTab> with ActionRunner {
             children: [
               ListTile(
                 leading: const Icon(Icons.local_shipping_outlined),
-                title: const Text('ضيف عربية تانية'),
+                title: const Text('ضيف عربية'),
                 onTap: () =>
                     Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const AddVehiclePage())),
               ),

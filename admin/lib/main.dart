@@ -62,12 +62,15 @@ class _GateState extends State<_Gate> {
     if (session.loading) return const Scaffold(body: Center(child: TorodMark(size: 72)));
     if (me != null && me.isStaff) return _Shell(me);
     // A normal account gets nothing here; the server refuses it as well.
-    if (me != null || session.problem != null) {
+    if (me != null || session.blocked || session.problem != null) {
       return Scaffold(
         body: EmptyState(
           icon: Icons.lock_outline,
-          title: me == null ? 'مش قادرين نوصل للسيرفر' : 'الحساب ده مش من فريق الإدارة',
-          text: session.problem ?? 'ادخل برقم حد من الفريق.',
+          title: session.blocked
+              ? 'الحساب موقوف'
+              : me == null
+              ? 'مش قادرين نوصل للسيرفر' : 'الحساب ده مش من فريق الإدارة',
+          text: session.blocked ? 'كلم أدمن يرجّعه.' : session.problem ?? 'ادخل برقم حد من الفريق.',
           action: TextButton(
             onPressed: me == null ? session.restore : session.logOut,
             child: Text(me == null ? 'جرب تاني' : 'خروج'),

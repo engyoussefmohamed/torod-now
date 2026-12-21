@@ -35,6 +35,7 @@ class SecureTokenStore implements TokenStore {
 class Session extends ChangeNotifier {
   Session(this.api, this._store) {
     api.onSignedOut = _forget;
+    api.onBlocked = _stop;
   }
 
   final Api api;
@@ -46,9 +47,13 @@ class Session extends ChangeNotifier {
   /// Set when the saved login couldn't be checked, so the app can offer a retry.
   String? problem;
 
+  /// Staff stopped this account. The login is kept, so it works again once they allow it.
+  bool blocked = false;
+
   Future<void> restore() async {
     loading = true;
     problem = null;
+    blocked = false;
     notifyListeners();
     api.token = await _store.read();
     if (api.token != null) {
@@ -89,10 +94,18 @@ class Session extends ChangeNotifier {
     _forget();
   }
 
+  void _stop() {
+    if (blocked) return;
+    blocked = true;
+    me = null;
+    notifyListeners();
+  }
+
   void _forget() {
     api.token = null;
     me = null;
     problem = null;
+    blocked = false;
     _store.write(null);
     notifyListeners();
   }

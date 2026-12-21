@@ -79,6 +79,25 @@ class _GateState extends State<_Gate> {
         body: Center(child: TorodMark(size: 72)),
       );
     }
+    if (session.blocked) {
+      return Scaffold(
+        body: SafeArea(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              EmptyState(
+                icon: Icons.block_outlined,
+                title: 'الحساب موقوف',
+                text: 'فلوسك وشحناتك محفوظة. لو شايف إن فيه غلط، كلم الدعم.',
+                action: OutlinedButton(onPressed: session.restore, child: const Text('جرب تاني')),
+              ),
+              TextButton(onPressed: session.logOut, child: const Text('تسجيل الخروج')),
+              const LegalLinks(),
+            ],
+          ),
+        ),
+      );
+    }
     if (session.problem case final problem?) {
       return Scaffold(
         body: SafeArea(

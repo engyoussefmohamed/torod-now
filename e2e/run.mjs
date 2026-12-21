@@ -307,6 +307,14 @@ try {
       await buyer.tap('ادفع');
     }
     await buyer.see('الفلوس محجوزة في أمان');
+    if (!fromWallet) { // the promised hour passes and the carrier hasn't moved
+      await sql.query('UPDATE torod_e2e.shipments SET carrier_due_at = carrier_due_at - INTERVAL 2 HOUR');
+      await buyer.see('الناقل اتأخر');
+      await buyer.tap('إلغاء الشحنة');
+      await buyer.see('ومعاه رسوم الخدمة 25.40');
+      await buyer.shot('13-late');
+      await buyer.tap('رجوع');
+    }
 
     await carrier.tap('أنا في الطريق للاستلام');
     await seller.tap('اعرض كود تسليم الناقل');
@@ -409,13 +417,15 @@ try {
   await staff.see('هيتمنع من التطبيق');
   await staff.tap('وقّفه');
   await staff.see('موقوف');
-  await back(carrier); // an open page keeps showing what it had
-  await carrier.tap('محفظتي');
-  await carrier.see('الحساب موقوف');
+  await carrier.see('الحساب موقوف'); // at once, whatever page was open
+  await carrier.see('تواصل مع الدعم');
+  await carrier.shot('23-blocked');
   await staff.tap('رجّعه');
   await staff.see('هيقدر يدخل');
   await staff.tap('رجّعه');
   await staff.see('وقّفه');
+  await carrier.tap('جرب تاني');
+  await carrier.see('أنقل'); // back in without a new code
   await staff.tap('الحسابات');
   await staff.see('دخل التطبيق');
   await staff.shot('23-accounts');

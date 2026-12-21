@@ -29,6 +29,9 @@ class Api {
   /// Called when the server no longer accepts [token].
   VoidCallback? onSignedOut;
 
+  /// Called when staff stopped this account.
+  VoidCallback? onBlocked;
+
   Map<String, String> get authHeaders => {'authorization': 'Bearer $token'};
   Uri url(String path) => base.resolve(path.startsWith('/') ? path.substring(1) : path);
 
@@ -65,6 +68,7 @@ class Api {
     if (response.statusCode == 401 && code == 'login_required' && sentToken == token) {
       onSignedOut?.call();
     }
+    if (code == 'blocked' && sentToken != null && sentToken == token) onBlocked?.call();
     throw ApiException(
       code ?? 'server',
       code == null ? 'السيرفر مش بيرد صح. جرب تاني بعد شوية.' : (body! as Json)['message'] as String,
