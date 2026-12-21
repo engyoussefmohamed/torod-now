@@ -264,6 +264,14 @@ try {
     await buyer.tap('موافق');
     await buyer.see('بندور على ناقلين');
 
+    if (!fromWallet) { // the buyer pays the transport, so can offer more for it
+      await buyer.tap('زوّد سعر النقل');
+      await buyer.tap('+20');
+      await buyer.shot('10-raise');
+      await buyer.tap('ارفع السعر');
+      await buyer.see('120 جنيه');
+      await carrier.see('المقترح 120');
+    }
     await carrier.see(what);
     await carrier.shot('10-map');
     await carrier.tap(what);
@@ -419,6 +427,19 @@ try {
   await buyer.see('1,120');
   await buyer.see('دفعت شحنة رقم');
   await buyer.shot('25-buyer-wallet');
+  // The seller owes for something, and pays it.
+  const [debt] = await sql.query("INSERT INTO ledger_txns (ref) VALUES ('test:debt')");
+  await sql.query(`INSERT INTO ledger_entries (txn_id, account, owner_id, amount)
+    SELECT ?, 'user', id, -3000 FROM users WHERE phone = '+201000000001' UNION ALL SELECT ?, 'provider', NULL, 3000`, [debt.insertId, debt.insertId]);
+  await back(seller);
+  await seller.tap('محفظتي');
+  await seller.see('سدده أونلاين');
+  await seller.shot('26-debt');
+  await seller.tap('سدد 30 جنيه');
+  await seller.see('دفع تجريبي');
+  await seller.tap('ادفع');
+  await seller.see('سددت اللي عليك');
+  await seller.shot('26-debt-paid');
   // An account with money can't be deleted, so it is spent first.
   const [out] = await sql.query("INSERT INTO ledger_txns (ref) VALUES ('test:spent')");
   await sql.query(`INSERT INTO ledger_entries (txn_id, account, owner_id, amount)

@@ -55,6 +55,14 @@ public static class Migrations
         """,
         "ALTER TABLE users ADD notices_seen_id BIGINT NOT NULL DEFAULT 0",
         "ALTER TABLE shipments ADD KEY (pickup_photo)",
+        """
+        ALTER TABLE payments
+          MODIFY shipment_id BIGINT NULL,
+          MODIFY offer_id BIGINT NULL,
+          ADD payer_id BIGINT NULL COMMENT 'set instead of the shipment when someone pays what they owe us',
+          ADD FOREIGN KEY (payer_id) REFERENCES users(id)
+        """,
+        "ALTER TABLE shipments ADD carrier_due_at DATETIME(3) NULL COMMENT 'when the carrier promised to be at the pickup'",
     ];
 
     public static async Task Run(Sql sql)

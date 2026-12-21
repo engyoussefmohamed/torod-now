@@ -24,6 +24,7 @@ public sealed class AppError(string code, object? detail = null) : Exception(cod
         ["sms_failed"] = (502, "مش قادرين نبعت الرسالة دلوقتي. جرب تاني."),
         ["pay_failed"] = (502, "شركة الدفع مش بترد دلوقتي. جرب تاني بعد شوية."),
         ["low_balance"] = (409, "الرصيد مش كفاية."),
+        ["nothing_owed"] = (409, "مفيش عليك حاجة."),
         ["account_in_use"] = (409, "خلص شحناتك الشغالة واسحب رصيدك قبل حذف الحساب."),
         ["bad_signature"] = (401, "توقيع غير صحيح."),
         ["conflict_of_interest"] = (403, "ماينفعش تحكم في شحنة أنت طرف فيها."),

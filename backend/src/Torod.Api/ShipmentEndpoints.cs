@@ -4,6 +4,7 @@ public static class ShipmentEndpoints
 {
     public sealed record Answer(bool Accept);
     public sealed record NewOffer(long Price, int EtaMinutes);
+    public sealed record Raised(long AskedFee);
     public sealed record Choice(long OfferId, long Price);
     public sealed record PickUp(string Code, Guid Photo);
     public sealed record WithCode(string Code);
@@ -31,6 +32,7 @@ public static class ShipmentEndpoints
         one.MapGet("offers", (User me, long id, ShipmentService s) => s.Offers(me, id));
         one.MapPost("offers", (User me, long id, NewOffer b, ShipmentService s) => Done(s.Offer(me, id, b.Price, b.EtaMinutes)));
         one.MapDelete("offers", (User me, long id, ShipmentService s) => Done(s.WithdrawOffer(me, id)));
+        one.MapPost("raise", (User me, long id, Raised b, ShipmentService s) => s.Raise(me, id, b.AskedFee));
         one.MapPost("choose", (User me, long id, Choice b, ShipmentService s) => s.Choose(me, id, b.OfferId, b.Price));
         one.MapGet("code", (User me, long id, ShipmentService s) => s.MyCode(me, id, renew: false));
         one.MapPost("code", (User me, long id, ShipmentService s) => s.MyCode(me, id, renew: true));
@@ -40,7 +42,7 @@ public static class ShipmentEndpoints
         one.MapPost("deliver", (User me, long id, WithCode b, ShipmentService s) => s.Deliver(me, id, b.Code));
         one.MapPost("returned", (User me, long id, WithCode b, ShipmentService s) => s.ConfirmReturn(me, id, b.Code));
         one.MapPost("location", (User me, long id, Point b, ShipmentService s) => Done(s.Locate(me, id, b.Lat, b.Lng)));
-        one.MapPost("cancel", (User me, long id, ShipmentService s) => Done(s.Cancel(me, id)));
+        one.MapPost("cancel", (User me, long id, ShipmentService s, string? seen = null) => Done(s.Cancel(me, id, seen)));
         one.MapPost("refuse", (User me, long id, Refusal b, ShipmentService s) => s.Refuse(me, id, b.GoodsAreFine, b.Reason, b.Photos ?? []));
         one.MapPost("dispute", (User me, long id, Report b, ShipmentService s) => s.Dispute(me, id, b.Reason, b.Photos ?? []));
         one.MapPost("ratings", (User me, long id, Rating b, ShipmentService s) => Done(s.Rate(me, id, b.To, b.Stars, b.Comment)));

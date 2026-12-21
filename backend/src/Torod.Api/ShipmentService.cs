@@ -239,6 +239,27 @@ public sealed class ShipmentService(Db db, AppConfig config, ILogger<ShipmentSer
             """, new { id });
     });
 
+    /// <summary>Whoever pays for the transport offers more, to interest carriers.</summary>
+    public async Task<object> Raise(User me, long id, long askedFee)
+    {
+        Check.Amount(askedFee, "askedFee", 100);
+        await db.Tx(async sql =>
+        {
+            var s = await Lock(sql, id);
+            if (!s.Has(me.Id)) throw new AppError("not_found");
+            if (me.Id != s.Chooser) throw new AppError("forbidden");
+            if (s.Status != "open") throw WrongStatus(s);
+            // Not by pennies: every raise is told to the carriers.
+            Check.That(askedFee >= s.AskedFee + 500, "askedFee", "at least 5 pounds more");
+            if (Money.SellerShare(askedFee, s.FeePayer) > s.GoodsPrice) throw new AppError("fee_over_goods");
+            await sql.Run("UPDATE shipments SET asked_fee = @askedFee WHERE id = @id", new { askedFee, id });
+            var carriers = await sql.All<long>("SELECT carrier_id FROM offers WHERE shipment_id = @id AND status = 'active'", new { id });
+            var pounds = (askedFee / 100m).ToString("#,0.##", System.Globalization.CultureInfo.InvariantCulture);
+            await Tell(sql, id, carriers.Select(c => (long?)c), $"العميل رفع سعر النقل المقترح لـ {pounds} جنيه. تقدر تعدّل عرضك.");
+        });
+        return await View(me, id);
+    }
+
     private sealed record OfferRow(long Id, long CarrierId, long Price);
 
     /// <summary>The price is what the chooser saw, so an offer raised a moment ago isn't accepted by mistake.</summary>
@@ -279,7 +300,8 @@ public sealed class ShipmentService(Db db, AppConfig config, ILogger<ShipmentSer
         await Move(sql, s, "funded", s.BuyerId,
             """
             pay_before = NULL, payment_id = @paymentId, deliver_before = NOW(3) + INTERVAL @DeliveryHours HOUR,
-            paid_from = @source, service_fee = @serviceFee
+            paid_from = @source, service_fee = @serviceFee,
+            carrier_due_at = NOW(3) + INTERVAL (SELECT eta_minutes FROM offers WHERE id = offer_id) MINUTE
             """, new
             {
                 paymentId, settings.DeliveryHours, source = fromWallet ? "wallet" : "card",
@@ -344,10 +366,13 @@ public sealed class ShipmentService(Db db, AppConfig config, ILogger<ShipmentSer
 
     // ---- when it goes wrong ----
 
-    public Task Cancel(User me, long id) => db.Tx(async sql =>
+    /// <param name="seen">The status on the person's screen. What cancelling costs depends on it, so a change stops it.</param>
+    public Task Cancel(User me, long id, string? seen) => db.Tx(async sql =>
     {
         var s = await Lock(sql, id);
         if (!s.Has(me.Id)) throw new AppError("not_found");
+        if (seen is not null && seen != s.Status) throw WrongStatus(s);
+        var late = s.CarrierIsLate;
         var from = s.Status;
         var byCarrier = me.Id == s.CarrierId;
         if (from == "awaiting_payment" && byCarrier)
@@ -358,7 +383,7 @@ public sealed class ShipmentService(Db db, AppConfig config, ILogger<ShipmentSer
         }
         await Move(sql, s, "cancelled", me.Id);
         if (from == "funded" || (from == "heading_to_pickup" && byCarrier))
-            await Settle(sql, s, Money.RefundedInFull(s.Terms, s.Parties, byBuyer: me.Id == s.BuyerId));
+            await Settle(sql, s, Money.RefundedInFull(s.Terms, s.Parties, byBuyer: me.Id == s.BuyerId && !late));
         else if (from == "heading_to_pickup")
             await Settle(sql, s, Money.CancelledOnTheWay(s.Terms, s.Parties, byBuyer: me.Id == s.BuyerId));
         await Tell(sql, id, s.Everyone.Where(u => u != me.Id), "الشحنة اتلغت.");
@@ -581,6 +606,8 @@ public sealed class ShipmentService(Db db, AppConfig config, ILogger<ShipmentSer
         };
         view["payBefore"] = s.PayBefore;
         view["deliverBefore"] = s.DeliverBefore;
+        view["carrierDueAt"] = s.CarrierDueAt;
+        view["carrierIsLate"] = s.CarrierIsLate;
         view["pickupPhoto"] = s.PickupPhoto;
         view["carrierAt"] = s.CarrierSeenAt is null ? null : new { lat = s.CarrierLat, lng = s.CarrierLng, at = s.CarrierSeenAt };
         var reports = await sql.Rows(

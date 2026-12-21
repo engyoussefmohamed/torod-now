@@ -323,6 +323,8 @@ class Shipment extends ShipmentSummary {
       money = j['money'] == null ? null : DealMoney.from(j['money'] as Json),
       payBefore = _time(j['payBefore']),
       deliverBefore = _time(j['deliverBefore']),
+      carrierDueAt = _time(j['carrierDueAt']),
+      carrierIsLate = j['carrierIsLate'] as bool? ?? false,
       pickupPhoto = j['pickupPhoto'] as String?,
       carrierAt = j['carrierAt'] == null
           ? null
@@ -347,6 +349,12 @@ class Shipment extends ShipmentSummary {
   final DealMoney? money;
   final DateTime? payBefore;
   final DateTime? deliverBefore;
+
+  /// When the carrier promised to be at the pickup.
+  final DateTime? carrierDueAt;
+
+  /// That time passed and they haven't set off: the buyer can cancel at no cost.
+  final bool carrierIsLate;
   final String? pickupPhoto;
   final ({double lat, double lng})? carrierAt;
   final List<Report> reports;
@@ -446,6 +454,8 @@ class WalletLine {
 
   String get label => switch (ref.split(':')) {
     ['shipment', ...] => 'شحنة رقم $shipmentId',
+    ['payment', _, 'back'] => 'زيادة راجعة لوسيلة الدفع',
+    ['payment', ...] when shipmentId == null => 'سددت اللي عليك',
     ['payment', ...] => 'دفعت شحنة رقم $shipmentId',
     ['transfer', _, 'back'] => 'سحب مانجحش ورجع',
     _ => 'سحب من الرصيد',

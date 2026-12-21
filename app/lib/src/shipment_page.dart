@@ -9,6 +9,7 @@ import 'carrier.dart';
 import 'device.dart' as device;
 import 'home.dart';
 import 'map.dart';
+import 'pay.dart';
 
 /// One shipment, for whoever is looking: it always says what happens next and
 /// offers only the steps this person can take now.
@@ -123,24 +124,10 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
 
   // ---- steps ----
 
-  Future<void> _pay() async {
-    final api = context.api;
-    ({String url, Money amount})? due;
-    if (!await run(() async => due = await api.pay(s.id)) || !mounted) return;
-    final uri = Uri.parse(due!.url);
-    if (uri.hasScheme) {
-      await run(() => device.open(uri));
-    } else {
-      // Only a development server answers with a path of its own.
-      final yes = await confirm(
-        context,
-        title: 'دفع تجريبي',
-        text: 'السيرفر شغال على وضع التجربة. مفيش فلوس حقيقية هتتدفع. المبلغ: ${due!.amount.label}',
-        yes: 'ادفع',
-      );
-      if (yes) await _do((api) => api.send('POST', due!.url));
-    }
-  }
+  Future<void> _pay() => _do((api) async {
+    final due = await api.pay(s.id);
+    if (mounted) await payOnline(context, due);
+  });
 
   Future<void> _payFromWallet() async {
     final yes = await confirm(
@@ -153,9 +140,11 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
   }
 
   /// Said before anything that ends the deal by the buyer's own choice.
-  String get _feeStays => s.iAmBuyer && s.payIsHeld && s.money!.serviceFee.piastres > 0
-      ? ' رسوم الخدمة ${s.money!.serviceFee.label} مابترجعش.'
-      : '';
+  String get _feeStays {
+    if (!s.iAmBuyer || !s.payIsHeld || s.money!.serviceFee.piastres == 0) return '';
+    final fee = 'رسوم الخدمة ${s.money!.serviceFee.label}';
+    return s.carrierIsLate ? ' ومعاه $fee، عشان الناقل اتأخر.' : ' $fee مابترجعش.';
+  }
 
   Future<void> _cancel() async {
     final lateFee = s.status == ShipmentStatus.headingToPickup && !s.iAmCarrier ? s.money : null;
@@ -172,7 +161,12 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
     if (!yes || !mounted) return;
     final leaving = s.iAmCarrier && s.status == ShipmentStatus.awaitingPayment;
     final api = context.api;
-    if (!await run(() => api.cancel(s.id)) || !mounted) return;
+    if (!await run(() => api.cancel(s.id, s.status))) {
+      // It may have moved on: show where it is now, before another try.
+      if (mounted) await widget.refresh();
+      return;
+    }
+    if (!mounted) return;
     leaving ? Navigator.pop(context) : await widget.refresh();
   }
 
@@ -197,6 +191,16 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
       isScrollControlled: true,
       useSafeArea: true,
       builder: (_) => _ReportSheet(title: title, hint: hint, yes: yes, submit: submit),
+    );
+    if (done ?? false) await widget.refresh();
+  }
+
+  Future<void> _raise() async {
+    final done = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _RaiseSheet(s),
     );
     if (done ?? false) await widget.refresh();
   }
@@ -340,9 +344,11 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
         return (
           title: widget.offers.isEmpty ? 'بندور على ناقلين' : 'وصلك ${widget.offers.length} عرض',
           text: s.iChoose
-              ? (widget.offers.isEmpty ? 'العروض هتظهر هنا أول ما توصل.' : 'اختار العرض اللي يناسبك.')
+              ? (widget.offers.isEmpty
+                    ? 'العروض هتظهر هنا أول ما توصل. لو اتأخرت، زوّد السعر المقترح.'
+                    : 'اختار العرض اللي يناسبك.')
               : 'الطرف التاني هو اللي بيختار العرض، لأنه اللي بيدفع النقل.',
-          actions: [cancel],
+          actions: [if (s.iChoose) other('زوّد سعر النقل', _raise), cancel],
         );
       case ShipmentStatus.awaitingPayment:
         final until = s.payBefore == null ? '' : ' قبل ${timeLabel(s.payBefore!)}';
@@ -375,8 +381,11 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
                 actions: [main('أنا في الطريق للاستلام', () => _do((api) => api.head(s.id))), cancel],
               )
             : (
-                title: 'الفلوس محجوزة في أمان',
-                text: 'الناقل هيتحرك للاستلام. مفيش تعويض للناقل لو لغيت قبل ما يتحرك.$_feeStays',
+                title: s.carrierIsLate ? 'الناقل اتأخر' : 'الفلوس محجوزة في أمان',
+                text: s.carrierIsLate
+                    ? 'ميعاده عدى ولسه ماتحركش. كلمه، أو الغي والمبلغ يرجع كله للمشتري.'
+                    : 'الناقل قال هيوصل للاستلام${s.carrierDueAt == null ? '' : ' قبل ${timeLabel(s.carrierDueAt!)}'}. '
+                          'مفيش تعويض ليه لو لغيت قبل ما يتحرك.$_feeStays',
                 actions: [cancel],
               );
       case ShipmentStatus.headingToPickup:
@@ -645,6 +654,77 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
           ],
         ],
       ],
+    );
+  }
+}
+
+/// Quick steps up from the price now, or any price typed in.
+class _RaiseSheet extends StatefulWidget {
+  const _RaiseSheet(this.shipment);
+  final Shipment shipment;
+
+  @override
+  State<_RaiseSheet> createState() => _RaiseSheetState();
+}
+
+class _RaiseSheetState extends State<_RaiseSheet> with ActionRunner {
+  late final int _now = widget.shipment.askedFee.piastres;
+  late final _price = TextEditingController(text: Money(_now + 1000).typed);
+  String? _problem;
+
+  @override
+  void dispose() {
+    _price.dispose();
+    super.dispose();
+  }
+
+  @override
+  void say(String message) => setState(() => _problem = message);
+
+  Future<void> _save() async {
+    final price = Money.parse(_price.text);
+    if (price == null || price.piastres < _now + 500) {
+      return say('لازم يزيد 5 جنيه على الأقل، يعني من ${Money(_now + 500).label}.');
+    }
+    setState(() => _problem = null);
+    final api = context.api;
+    if (await run(() => api.raise(widget.shipment.id, price)) && mounted) Navigator.pop(context, true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(16, 24, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 12,
+        children: [
+          Text('زوّد سعر النقل', style: Theme.of(context).textTheme.titleLarge?.bold),
+          Text('السعر المقترح دلوقتي ${Money(_now).label}. السعر الأعلى بيجيب عروض أسرع.'),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final more in const [10, 20, 50])
+                ActionChip(
+                  label: Text('+$more جنيه'),
+                  onPressed: () => setState(() => _price.text = Money(_now + more * 100).typed),
+                ),
+            ],
+          ),
+          TextField(
+            controller: _price,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: InputDecoration(
+              labelText: 'السعر الجديد',
+              suffixText: 'جنيه',
+              errorText: _problem,
+              errorMaxLines: 3,
+            ),
+          ),
+          FilledButton(onPressed: busy ? null : _save, child: const Text('ارفع السعر')),
+        ],
+      ),
     );
   }
 }

@@ -57,7 +57,7 @@ public sealed partial class PaymobProvider : IPaymentProvider
         var body = new Dictionary<string, object>
         {
             ["amount"] = order.Amount, ["currency"] = "EGP", ["payment_methods"] = _paymob.Integrations,
-            ["items"] = new[] { new { name = $"Torod Now shipment {order.ShipmentId}", amount = order.Amount, quantity = 1 } },
+            ["items"] = new[] { new { name = order.ShipmentId is null ? "Torod Now balance" : $"Torod Now shipment {order.ShipmentId}", amount = order.Amount, quantity = 1 } },
             ["billing_data"] = new
             {
                 first_name = Short(name.ElementAtOrDefault(0) ?? "Torod"), last_name = Short(name.ElementAtOrDefault(1) ?? "Now"),

@@ -63,6 +63,7 @@ public sealed class Shipment
     public DateTime? PayBefore { get; set; }
     public DateTime? DeliverBefore { get; set; }
     public DateTime OpenBefore { get; set; }
+    public DateTime? CarrierDueAt { get; set; }
     public int CodeVersion { get; set; }
     public int CodeAttempts { get; set; }
     public string? ReturnFault { get; set; }
@@ -78,6 +79,9 @@ public sealed class Shipment
 
     public long?[] Everyone => [BuyerId, SellerId, CarrierId];
     public bool Has(long userId) => Everyone.Contains(userId);
+
+    /// <summary>Should have been at the pickup by now, and hasn't even set off.</summary>
+    public bool CarrierIsLate => Status == "funded" && CarrierDueAt < DateTime.UtcNow;
 
     /// <summary>Whoever pays the fee picks the offer; when it is split, the buyer does.</summary>
     public long? Chooser => FeePayer == "seller" ? SellerId : BuyerId;

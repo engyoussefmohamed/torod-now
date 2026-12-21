@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:torod_core/torod_core.dart';
 
+import 'pay.dart';
+
 class WalletTab extends StatelessWidget {
   const WalletTab({super.key});
 
@@ -17,6 +19,7 @@ class WalletTab extends StatelessWidget {
         return PageBody(
           onRefresh: refresh,
           actions: [
+            if (owes) _PayDebt(wallet.balance, refresh),
             if (wallet.balance.piastres >= 1000)
               FilledButton(
                 onPressed: () async {
@@ -37,7 +40,7 @@ class WalletTab extends StatelessWidget {
               Money(wallet.balance.piastres.abs()).label,
               style: text.displaySmall?.bold.copyWith(color: owes ? Brand.bad.$1 : Brand.navy),
             ),
-            if (owes) const NoteBox('المبلغ ده هيتخصم من أول أرباح ليك.', tone: Tone.bad),
+            if (owes) const NoteBox('سدده أونلاين دلوقتي، أو هيتخصم من أول أرباح ليك.', tone: Tone.bad),
             if (wallet.held.piastres > 0)
               NoteBox(
                 'أرباح شحنات لسه شغالة. بتنزل في رصيدك أول ما الشحنة تتسلم.',
@@ -86,6 +89,32 @@ class WalletTab extends StatelessWidget {
       },
     );
   }
+}
+
+class _PayDebt extends StatefulWidget {
+  const _PayDebt(this.balance, this.refresh);
+  final Money balance;
+  final Future<void> Function() refresh;
+
+  @override
+  State<_PayDebt> createState() => _PayDebtState();
+}
+
+class _PayDebtState extends State<_PayDebt> with ActionRunner {
+  Future<void> _pay() async {
+    final api = context.api;
+    await run(() async {
+      final due = await api.payDebt();
+      if (mounted) await payOnline(context, due);
+    });
+    await widget.refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) => FilledButton(
+    onPressed: busy ? null : _pay,
+    child: Text('سدد ${Money(widget.balance.piastres.abs()).label} أونلاين'),
+  );
 }
 
 String _newKey() {

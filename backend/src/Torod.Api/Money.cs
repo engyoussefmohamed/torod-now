@@ -34,7 +34,7 @@ public static class Money
         return new Terms(goods, fee, goods + fee - sellerFee, sellerFee, Share(fee, commissionBps), Share(fee, cancelBps));
     }
 
-    /// <param name="feeBack">The service fee is kept, unless the deal failed through no fault of the buyer.</param>
+    /// <param name="feeBack">The service fee is kept, unless the deal failed through no fault of the buyer, such as a carrier who never set off.</param>
     private static Settlement Settle(Terms t, Parties p, long refund, bool feeBack, params Post[] posts)
     {
         if (feeBack) refund += t.ServiceFee;

@@ -421,6 +421,108 @@ public sealed class ServerTests(World w) : IClassFixture<World>, IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_buyer_gets_the_service_fee_back_when_the_carrier_never_set_off_in_time()
+    {
+        await w.Sql("REPLACE INTO settings (name, value) VALUES ('service_fee_bps', 200), ('service_fee_fixed', 300)");
+        try
+        {
+            async Task<bool> Late(Deal d) => (bool)(await w.Ok(d.Buyer, "GET", $"/shipments/{d.Id}"))["carrierIsLate"]!;
+            Task PassTime(Deal d) => w.Sql("UPDATE shipments SET carrier_due_at = carrier_due_at - INTERVAL 31 MINUTE WHERE id = @Id", new { d.Id });
+            var waited = await w.DealAt("funded");
+            Assert.False(await Late(waited));
+            await PassTime(waited); // the offer said 30 minutes
+            Assert.True(await Late(waited));
+            await w.Ok(waited.Buyer, "POST", $"/shipments/{waited.Id}/cancel?seen=funded");
+            Assert.Equal(new Ending(112_500, 0, 0, 0, 0), await w.EndingOf(waited));
+
+            // Once on the way it isn't "never set off", and a screen from before must not cancel at another price.
+            var moved = await w.DealAt("funded");
+            await PassTime(moved);
+            await w.Ok(moved.Carrier, "POST", $"/shipments/{moved.Id}/head");
+            Assert.False(await Late(moved));
+            await w.Fails("wrong_status", moved.Buyer, "POST", $"/shipments/{moved.Id}/cancel?seen=funded");
+            await w.Ok(moved.Buyer, "POST", $"/shipments/{moved.Id}/cancel?seen=heading_to_pickup");
+            Assert.Equal(new Ending(107_500, 0, 2_500, 2_500, 0), await w.EndingOf(moved));
+        }
+        finally
+        {
+            await w.Sql("DELETE FROM settings WHERE name LIKE 'service_fee%'");
+        }
+    }
+
+    private async Task<(Person Who, string PaymentId, string Url)> Owing(long amount)
+    {
+        var who = await w.Person();
+        await w.Earned(who, -amount);
+        var page = await w.Ok(who, "POST", "/wallet/pay-debt");
+        Assert.Equal(amount, (long)page["amount"]!);
+        return (who, (string)page["paymentId"]!, (string)page["url"]!);
+    }
+
+    private Task<long> SentBack(Person who) =>
+        w.Value<long>("SELECT COALESCE(SUM(amount), 0) FROM transfers WHERE kind = 'refund' AND user_id = @Id", new { who.Id });
+
+    [Fact]
+    public async Task What_someone_owes_can_be_paid_once()
+    {
+        var (who, id, url) = await Owing(2_500);
+        Assert.Equal(id, (string)(await w.Ok(who, "POST", "/wallet/pay-debt"))["paymentId"]!); // pressed again: the same page
+        await w.Fails("not_found", await w.Person(), "POST", url);
+        await w.Webhook(new { paymentId = id, amount = 2_500, ok = false, @ref = "declined" });
+        Assert.Equal(-2_500, await w.BalanceOf(who));
+        await AtOnce(Enumerable.Range(0, 5).Select(_ => w.Call(who, "POST", url)).ToArray());
+        Assert.Equal(0, await w.BalanceOf(who));
+        Assert.Equal(0, await SentBack(who));
+        await w.Fails("nothing_owed", who, "POST", "/wallet/pay-debt");
+        await w.Ok(who, "DELETE", "/me");
+    }
+
+    [Fact]
+    public async Task Paying_a_debt_never_tops_up_a_balance()
+    {
+        var (who, _, url) = await Owing(2_500);
+        await w.Earned(who, 1_000); // earned while the page was open
+        var second = (string)(await w.Ok(who, "POST", "/wallet/pay-debt"))["url"]!; // now for 1,500
+        await w.Ok(who, "POST", url);
+        Assert.Equal(0, await w.BalanceOf(who));
+        Assert.Equal(1_000, await SentBack(who));
+        await w.Ok(who, "POST", second); // nothing is owed any more
+        Assert.Equal(0, await w.BalanceOf(who));
+        Assert.Equal(2_500, await SentBack(who));
+    }
+
+    [Fact]
+    public async Task A_debt_payment_whose_news_got_lost_is_found()
+    {
+        var (who, id, _) = await Owing(2_500);
+        w.Provider.Unheard[$"fake-{id}"] = new PaymentNews(null, 2_500, true, "r", $"fake-{id}");
+        await w.Sql("UPDATE payments SET checked_at = NOW(3) WHERE id <> @id", new { id });
+        await w.Payments.FindLostPayments();
+        Assert.Equal(0, await w.BalanceOf(who));
+    }
+
+    [Theory]
+    [InlineData("buyer"), InlineData("seller"), InlineData("split")]
+    public async Task Whoever_pays_the_transport_can_offer_more_while_it_is_open(string payer)
+    {
+        var d = await w.OpenDeal(payer);
+        var (chooser, other) = payer == "seller" ? (d.Seller, d.Buyer) : (d.Buyer, d.Seller);
+        Task Refused(string code, Person who, long askedFee) => w.Fails(code, who, "POST", $"/shipments/{d.Id}/raise", new { askedFee });
+        await w.Ok(d.Carrier, "POST", $"/shipments/{d.Id}/offers", new { price = World.Fee, etaMinutes = 30 });
+        await Refused("forbidden", other, 15_000);
+        await Refused("not_found", d.Carrier, 15_000);
+        await Refused("bad_input", chooser, World.Fee);
+        await Refused("bad_input", chooser, World.Fee + 499);
+        if (payer != "buyer") await Refused("fee_over_goods", chooser, World.Goods * 2 + 200);
+        var after = await w.Ok(chooser, "POST", $"/shipments/{d.Id}/raise", new { askedFee = 15_050 });
+        Assert.Equal(15_050, (long)after["askedFee"]!);
+        Assert.Contains("150.5 جنيه", (string)(await w.Ok(d.Carrier, "GET", "/notifications"))[0]!["text"]!);
+        // The offer already made keeps its own price.
+        await w.Ok(chooser, "POST", $"/shipments/{d.Id}/choose", new { offerId = await w.FirstOffer(chooser, d.Id), price = World.Fee });
+        await Refused("wrong_status", chooser, 20_000);
+    }
+
+    [Fact]
     public async Task One_balance_cannot_pay_and_be_withdrawn_at_the_same_moment()
     {
         for (var round = 0; round < 5; round++)

@@ -12,7 +12,8 @@ public sealed record PaymentNews(string? PaymentId, long Amount, bool Ok, string
 /// <param name="News">Null for genuine messages that change nothing, such as "still pending".</param>
 public sealed record WebhookReading(bool Genuine, PaymentNews? News = null);
 
-public sealed record CheckoutFor(string PaymentId, long ShipmentId, long Amount, string Phone, string Name, TimeSpan OpenFor);
+/// <param name="ShipmentId">Null when paying off a debt.</param>
+public sealed record CheckoutFor(string PaymentId, long? ShipmentId, long Amount, string Phone, string Name, TimeSpan OpenFor);
 
 /// <param name="OrderRef">The company's own order number. It is inside their signature; our id isn't.</param>
 public sealed record Checkout(string Url, string OrderRef);
@@ -88,8 +89,8 @@ public sealed class PaymentService(Db db, ShipmentService shipments, IPaymentPro
 {
     // ---- money in ----
 
-    private const string PaymentColumns = "id, shipment_id, offer_id, amount, status, provider_ref";
-    private sealed record PaymentRow(string Id, long ShipmentId, long OfferId, long Amount, string Status, string? ProviderRef);
+    private const string PaymentColumns = "id, shipment_id, offer_id, payer_id, amount, status, provider_ref";
+    private sealed record PaymentRow(string Id, long? ShipmentId, long? OfferId, long? PayerId, long Amount, string Status, string? ProviderRef);
 
     /// <summary>The page where the buyer pays by card or mobile wallet.</summary>
     public async Task<object> Pay(User me, long shipmentId)
@@ -110,6 +111,29 @@ public sealed class PaymentService(Db db, ShipmentService shipments, IPaymentPro
             return (open ?? due.fresh, s.CardTotal, minutes);
         });
         var url = await UrlOf(new CheckoutFor(id, shipmentId, amount, me.Phone, me.Name ?? "", TimeSpan.FromMinutes(minutes)));
+        return new { paymentId = id, amount, url };
+    }
+
+    /// <summary>The page where someone pays exactly what they owe us. The cost of taking it is on us.</summary>
+    public async Task<object> PayDebt(User me)
+    {
+        var (id, amount, minutes) = await db.Tx(async sql =>
+        {
+            await LockWallet(sql, me.Id);
+            var settings = await Settings.Read(sql);
+            if (!settings.PaymentsOn) throw new AppError("paused");
+            var owed = -await Ledger.Balance(sql, me.Id);
+            if (owed <= 0) throw new AppError("nothing_owed");
+            var due = new { me.Id, owed, minutes = settings.PayMinutes, fresh = Guid.NewGuid().ToString() };
+            var open = await sql.Value<string>(
+                """
+                SELECT id FROM payments WHERE payer_id = @Id AND amount = @owed AND status = 'pending'
+                  AND created_at > NOW(3) - INTERVAL @minutes MINUTE LIMIT 1
+                """, due);
+            if (open is null) await sql.Run("INSERT INTO payments (id, payer_id, amount) VALUES (@fresh, @Id, @owed)", due);
+            return (open ?? due.fresh, owed, due.minutes);
+        });
+        var url = await UrlOf(new CheckoutFor(id, null, amount, me.Phone, me.Name ?? "", TimeSpan.FromMinutes(minutes)));
         return new { paymentId = id, amount, url };
     }
 
@@ -181,19 +205,15 @@ public sealed class PaymentService(Db db, ShipmentService shipments, IPaymentPro
             new { news.PaymentId, news.OrderRef })) ?? throw new AppError("not_found");
         await db.Tx(async sql =>
         {
-            var s = await shipments.Lock(sql, found.ShipmentId);
-            var p = (await sql.One<PaymentRow>($"SELECT {PaymentColumns} FROM payments WHERE id = @Id FOR UPDATE", new { found.Id }))!;
-            if (p.Status == "succeeded")
+            if (found.PayerId is { } payer)
             {
-                if (news.Ok && news.Ref != p.ProviderRef)
-                    log.LogCritical("payment {Id} was charged twice: {First} and {Second}. Refund the second by hand", p.Id, p.ProviderRef, news.Ref);
-                return; // otherwise the same news again
+                await LockWallet(sql, payer);
+                if (await IsNewMoney(sql, found.Id, news)) await TakeDebt(sql, found.Id, payer, news.Amount);
+                return;
             }
-            if (news.Ok) Check.That(news.Amount > 0, "amount", "more than zero");
-            await sql.Run("UPDATE payments SET status = @status, provider_ref = @Ref WHERE id = @Id",
-                new { status = news.Ok ? "succeeded" : "failed", news.Ref, p.Id });
-            if (!news.Ok) return;
-
+            var s = await shipments.Lock(sql, found.ShipmentId!.Value);
+            if (!await IsNewMoney(sql, found.Id, news)) return;
+            var p = found;
             await Ledger.Write(sql, $"payment:{p.Id}:in", s.Id,
                 [new Post("provider", null, -news.Amount), new Post("escrow", s.Id, news.Amount)]);
             if (s.Status == "awaiting_payment" && s.OfferId == p.OfferId && news.Amount == p.Amount && news.Amount == s.CardTotal)
@@ -206,6 +226,33 @@ public sealed class PaymentService(Db db, ShipmentService shipments, IPaymentPro
                 [new Post("escrow", s.Id, -news.Amount), new Post("provider", null, news.Amount)]);
             await ShipmentService.Refund(sql, s.BuyerId, p.Id, news.Amount);
         });
+    }
+
+    /// <summary>Saves the news. False when no money came in, or it was counted before.</summary>
+    private async Task<bool> IsNewMoney(Sql sql, string id, PaymentNews news)
+    {
+        var p = (await sql.One<PaymentRow>($"SELECT {PaymentColumns} FROM payments WHERE id = @id FOR UPDATE", new { id }))!;
+        if (p.Status == "succeeded")
+        {
+            if (news.Ok && news.Ref != p.ProviderRef)
+                log.LogCritical("payment {Id} was charged twice: {First} and {Second}. Refund the second by hand", p.Id, p.ProviderRef, news.Ref);
+            return false; // otherwise the same news again
+        }
+        if (news.Ok) Check.That(news.Amount > 0, "amount", "more than zero");
+        await sql.Run("UPDATE payments SET status = @status, provider_ref = @Ref WHERE id = @id",
+            new { status = news.Ok ? "succeeded" : "failed", news.Ref, id });
+        return news.Ok;
+    }
+
+    private static async Task TakeDebt(Sql sql, string id, long payer, long amount)
+    {
+        var owed = Math.Max(0, -await Ledger.Balance(sql, payer));
+        await Ledger.Write(sql, $"payment:{id}:in", null, [new Post("provider", null, -amount), new Post("user", payer, amount)]);
+        // New earnings may have paid it off meanwhile. A balance is never topped up, so the rest goes back.
+        if (amount <= owed) return;
+        var extra = amount - owed;
+        await Ledger.Write(sql, $"payment:{id}:back", null, [new Post("user", payer, -extra), new Post("provider", null, extra)]);
+        await ShipmentService.Refund(sql, payer, id, extra);
     }
 
     /// <summary>Asks about payments we heard nothing of, in case the company's message got lost.</summary>
@@ -457,6 +504,7 @@ public static class PaymentEndpoints
         }).AllowAnonymous();
 
         app.MapGet("/wallet", (User me, PaymentService payments) => payments.Wallet(me));
+        app.MapPost("/wallet/pay-debt", (User me, PaymentService payments) => payments.PayDebt(me));
         app.MapPost("/wallet/code", async (User me, Otp otp) => Auth.Sent(await otp.Send(me.Phone, Otp.Withdraw)))
             .RequireRateLimiting("login");
         app.MapPost("/wallet/withdraw", (User me, Withdrawal b, PaymentService payments) =>
@@ -468,8 +516,8 @@ public static class PaymentEndpoints
         {
             var amount = await db.Read(sql => sql.Value<long?>(
                 """
-                SELECT p.amount FROM payments p JOIN shipments s ON s.id = p.shipment_id
-                WHERE p.id = @id AND s.buyer_id = @me
+                SELECT p.amount FROM payments p LEFT JOIN shipments s ON s.id = p.shipment_id
+                WHERE p.id = @id AND @me IN (s.buyer_id, p.payer_id)
                 """, new { id = id.ToString(), me = me.Id }));
             if (amount is null || provider is not FakePaymentProvider fake) throw new AppError("not_found");
             var raw = JsonSerializer.Serialize(new PaymentNews(id.ToString(), amount.Value, true, $"fake-{id}"), JsonSerializerOptions.Web);

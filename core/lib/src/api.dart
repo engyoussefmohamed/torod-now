@@ -108,15 +108,22 @@ class Api {
   Future<void> choose(int id, Offer offer) =>
       send('POST', '/shipments/$id/choose', {'offerId': offer.id, 'price': offer.price.piastres});
   Future<({String url, Money amount})> pay(int id) async {
-    final j = await send('POST', '/shipments/$id/pay') as Json;
-    return (url: j['url'] as String, amount: Money(j['amount'] as int));
+    return _page(await send('POST', '/shipments/$id/pay') as Json);
   }
+
+  ({String url, Money amount}) _page(Json j) => (url: j['url'] as String, amount: Money(j['amount'] as int));
+
+  /// Offers carriers more, while the shipment is open.
+  Future<void> raise(int id, Money askedFee) =>
+      send('POST', '/shipments/$id/raise', {'askedFee': askedFee.piastres});
 
   Future<void> payFromWallet(int id) => send('POST', '/shipments/$id/pay-from-wallet');
 
   Future<String> code(int id, {bool renew = false}) async =>
       ((await send(renew ? 'POST' : 'GET', '/shipments/$id/code')) as Json)['code'] as String;
-  Future<void> cancel(int id) => send('POST', '/shipments/$id/cancel');
+
+  /// Refused if the shipment moved on from [seen], because cancelling may cost something else now.
+  Future<void> cancel(int id, ShipmentStatus seen) => send('POST', '/shipments/$id/cancel?seen=${seen.code}');
   Future<void> refuse(
     int id, {
     required bool goodsAreFine,
@@ -154,6 +161,10 @@ class Api {
 
   // Wallet
   Future<Wallet> wallet() async => Wallet.from(await send('GET', '/wallet') as Json);
+
+  /// Opens a page to pay what I owe.
+  Future<({String url, Money amount})> payDebt() async =>
+      _page(await send('POST', '/wallet/pay-debt') as Json);
 
   /// Sends the code a withdrawal needs. Only a development server returns it.
   Future<String?> withdrawCode() async =>
