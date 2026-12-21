@@ -1,0 +1,29 @@
+{
+  "name": "naql-server",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "db": "node scripts/devdb.mjs start",
+    "db:stop": "node scripts/devdb.mjs stop",
+    "build": "tsc",
+    "start": "node --env-file-if-exists=.env dist/src/main.js",
+    "dev": "tsc && node --env-file-if-exists=.env dist/src/main.js",
+    "make-admin": "tsc && node --env-file-if-exists=.env dist/src/make-admin.js",
+    "test": "tsc && node --test --test-concurrency=1 \"dist/test/**/*.test.js\""
+  },
+  "dependencies": {
+    "@nestjs/common": "^11.2.14",
+    "@nestjs/core": "^11.2.14",
+    "@nestjs/platform-express": "^11.2.14",
+    "mysql2": "^3.27.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^24.19.5",
+    "typescript": "5.9"
+  }
+}

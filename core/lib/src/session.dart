@@ -1,0 +1,114 @@
+import 'package:flutter/widgets.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import 'api.dart';
+import 'models.dart';
+
+/// Where the login token is kept between runs.
+abstract interface class TokenStore {
+  Future<String?> read();
+  Future<void> write(String? token);
+}
+
+class SecureTokenStore implements TokenStore {
+  const SecureTokenStore();
+  static const _storage = FlutterSecureStorage();
+  static const _key = 'token';
+
+  @override
+  Future<String?> read() async {
+    try {
+      return await _storage.read(key: _key);
+    } on Exception {
+      // The phone's keys changed, e.g. after a restore. Logging in again fixes it.
+      await _storage.delete(key: _key);
+      return null;
+    }
+  }
+
+  @override
+  Future<void> write(String? token) =>
+      token == null ? _storage.delete(key: _key) : _storage.write(key: _key, value: token);
+}
+
+/// Who is logged in.
+class Session extends ChangeNotifier {
+  Session(this.api, this._store) {
+    api.onSignedOut = _forget;
+  }
+
+  final Api api;
+  final TokenStore _store;
+
+  Me? me;
+  bool loading = true;
+
+  /// Set when the saved login couldn't be checked, so the app can offer a retry.
+  String? problem;
+
+  Future<void> restore() async {
+    loading = true;
+    problem = null;
+    notifyListeners();
+    api.token = await _store.read();
+    if (api.token != null) {
+      try {
+        me = await api.me();
+      } on ApiException catch (e) {
+        if (api.token != null) problem = e.message;
+      }
+    }
+    loading = false;
+    notifyListeners();
+  }
+
+  Future<void> logIn(String phone, String code) async {
+    final token = await api.verifyLogin(phone, code);
+    api.token = token;
+    me = await api.me();
+    await _store.write(token);
+    notifyListeners();
+  }
+
+  Future<void> rename(String name) async {
+    me = await api.rename(name);
+    notifyListeners();
+  }
+
+  Future<void> logOut() async {
+    try {
+      await api.logout();
+    } on ApiException {
+      // Offline: this phone still forgets the login.
+    }
+    _forget();
+  }
+
+  Future<void> deleteAccount() async {
+    await api.deleteAccount();
+    _forget();
+  }
+
+  void _forget() {
+    api.token = null;
+    me = null;
+    problem = null;
+    _store.write(null);
+    notifyListeners();
+  }
+}
+
+class SessionScope extends InheritedNotifier<Session> {
+  const SessionScope({required Session session, required super.child, super.key}) : super(notifier: session);
+
+  /// For building: rebuilds when the login changes.
+  static Session watch(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<SessionScope>()!.notifier!;
+
+  /// For actions.
+  static Session of(BuildContext context) => context.getInheritedWidgetOfExactType<SessionScope>()!.notifier!;
+}
+
+extension ApiOf on BuildContext {
+  Api get api => SessionScope.of(this).api;
+}

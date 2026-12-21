@@ -1,0 +1,538 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:torod_core/torod_core.dart';
+
+List<Json> _rows(dynamic list) => (list as List).cast<Json>();
+String _at(dynamic value) => timeLabel(DateTime.parse(value as String).toLocal());
+
+/// People and vehicles waiting to be verified come first.
+class CarriersPage extends StatelessWidget {
+  const CarriersPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final api = context.api;
+    return Live<List<Json>>(
+      load: () async => _rows(await api.send('GET', '/admin/carriers')),
+      every: const Duration(seconds: 20),
+      builder: (context, rows, refresh) => PageBody(
+        onRefresh: refresh,
+        children: [
+          if (rows.isEmpty)
+            const EmptyState(
+              icon: Icons.badge_outlined,
+              title: 'مفيش طلبات توثيق',
+              text: 'أي ناقل جديد هيظهر هنا.',
+            ),
+          for (final row in rows) _CarrierCard(key: ValueKey(row['userId']), row: row, refresh: refresh),
+        ],
+      ),
+    );
+  }
+}
+
+class _CarrierCard extends StatefulWidget {
+  const _CarrierCard({required this.row, required this.refresh, super.key});
+
+  final Json row;
+  final Future<void> Function() refresh;
+
+  @override
+  State<_CarrierCard> createState() => _CarrierCardState();
+}
+
+class _CarrierCardState extends State<_CarrierCard> with ActionRunner {
+  Future<void> _patch(String path, Json body) async {
+    final api = context.api;
+    await run(() => api.send('PATCH', path, body));
+    await widget.refresh();
+  }
+
+  Future<void> _setPerson(String status, {bool askWhy = false}) async {
+    String? note;
+    if (askWhy) {
+      note = await askText(context, title: 'السبب', hint: 'هيظهر للناقل', yes: 'تأكيد');
+      if (note == null) return;
+      if (note.length > 300) note = note.substring(0, 300);
+    }
+    await _patch('/admin/carriers/${widget.row['userId']}', {'status': status, 'note': note});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final row = widget.row;
+    final status = ReviewStatus.values.byName(row['status'] as String);
+    final vehicles = [for (final v in _rows(row['vehicles'])) Vehicle.from(v)];
+    final name = (row['name'] as String).isEmpty ? 'من غير اسم' : row['name'] as String;
+    Widget small(String label, VoidCallback onTap, {bool main = false}) => main
+        ? FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size(96, 44)),
+            onPressed: busy ? null : onTap,
+            child: Text(label),
+          )
+        : OutlinedButton(
+            style: OutlinedButton.styleFrom(minimumSize: const Size(96, 44)),
+            onPressed: busy ? null : onTap,
+            child: Text(label),
+          );
+    return SectionCard(
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '$name · \u200E${row['phone']}',
+                style: Theme.of(context).textTheme.titleMedium?.bold,
+              ),
+            ),
+            ToneChip(status.label, status.tone),
+          ],
+        ),
+        if (row['note'] != null) Text('ملاحظة: ${row['note']}'),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            ServerImage(row['idFront'] as String, size: 120, label: 'وش البطاقة'),
+            ServerImage(row['idBack'] as String, size: 120, label: 'ضهر البطاقة'),
+            ServerImage(row['selfie'] as String, size: 120, label: 'الصورة الشخصية'),
+          ],
+        ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            if (status != ReviewStatus.approved)
+              small('وثّق الشخص', () => _setPerson('approved'), main: true),
+            if (status == ReviewStatus.pending) small('ارفض', () => _setPerson('rejected', askWhy: true)),
+            if (status == ReviewStatus.approved) small('وقّفه', () => _setPerson('suspended', askWhy: true)),
+          ],
+        ),
+        for (final v in vehicles) ...[
+          const Divider(height: 1),
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              ServerImage(v.licence!, size: 72, label: 'الرخصة'),
+              Text('${v.kind.label} · ${v.plate}'),
+              ToneChip(v.status.label, v.status.tone),
+              if (v.status != ReviewStatus.approved)
+                small(
+                  'وثّق العربية',
+                  () => _patch('/admin/vehicles/${v.id}', {'status': 'approved'}),
+                  main: true,
+                ),
+              if (v.status != ReviewStatus.rejected)
+                small('ارفض العربية', () => _patch('/admin/vehicles/${v.id}', {'status': 'rejected'})),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class DisputesPage extends StatelessWidget {
+  const DisputesPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final api = context.api;
+    return Live<List<Json>>(
+      load: () async => _rows(await api.send('GET', '/admin/disputes')),
+      every: const Duration(seconds: 20),
+      builder: (context, rows, refresh) => PageBody(
+        onRefresh: refresh,
+        children: [
+          if (rows.isEmpty)
+            const EmptyState(
+              icon: Icons.gavel_outlined,
+              title: 'مفيش بلاغات',
+              text: 'أي بلاغ جديد هيظهر هنا.',
+            ),
+          for (final row in rows)
+            Card(
+              clipBehavior: Clip.antiAlias,
+              child: ListTile(
+                title: Text('شحنة رقم ${row['shipmentId']}: ${row['reason']}'),
+                subtitle: Text(_at(row['at'])),
+                trailing: row['status'] == 'open'
+                    ? const ToneChip('محتاج قرار', Tone.bad)
+                    : const ToneChip('اتقفل', Tone.good),
+                onTap: () async {
+                  await openReview(context, row['shipmentId'] as int, reason: row['reason'] as String);
+                  await refresh();
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class ShipmentsPage extends StatelessWidget {
+  const ShipmentsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final api = context.api;
+    return Live<List<Json>>(
+      load: () async => _rows(await api.send('GET', '/admin/shipments')),
+      every: const Duration(seconds: 20),
+      builder: (context, rows, refresh) => PageBody(
+        onRefresh: refresh,
+        children: [
+          if (rows.isEmpty)
+            const EmptyState(
+              icon: Icons.inventory_2_outlined,
+              title: 'مفيش شحنات',
+              text: 'أول شحنة هتظهر هنا.',
+            ),
+          for (final row in rows)
+            Builder(
+              builder: (context) {
+                final status = ShipmentStatus.of(row['status'] as String);
+                return Card(
+                  clipBehavior: Clip.antiAlias,
+                  child: ListTile(
+                    title: Text('${row['id']} · ${row['description']}'),
+                    subtitle: Text(
+                      'البضاعة ${Money(row['goodsPrice'] as int).label} · ${_at(row['createdAt'])}',
+                    ),
+                    trailing: ToneChip(status.label, status.tone),
+                    onTap: () => openReview(context, row['id'] as int),
+                  ),
+                );
+              },
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+Future<void> openReview(BuildContext context, int id, {String? reason}) =>
+    Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ReviewPage(id, reason: reason)));
+
+/// Everything staff need to judge one shipment.
+class ReviewPage extends StatelessWidget {
+  const ReviewPage(this.id, {this.reason, super.key});
+
+  final int id;
+  final String? reason;
+
+  @override
+  Widget build(BuildContext context) {
+    final api = context.api;
+    return Scaffold(
+      appBar: AppBar(title: Text('شحنة رقم $id')),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 960),
+          child: Live<Shipment>(
+            load: () => api.shipment(id),
+            builder: (context, s, refresh) => _Review(shipment: s, reason: reason, refresh: refresh),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Review extends StatefulWidget {
+  const _Review({required this.shipment, required this.reason, required this.refresh});
+
+  final Shipment shipment;
+  final String? reason;
+  final Future<void> Function() refresh;
+
+  @override
+  State<_Review> createState() => _ReviewState();
+}
+
+class _ReviewState extends State<_Review> with ActionRunner {
+  Future<void> _resolve(String outcome, String title) async {
+    final api = context.api;
+    final note = await askText(context, title: title, hint: 'سبب القرار', yes: 'نفّذ القرار');
+    if (note == null) return;
+    await run(
+      () => api.send('POST', '/admin/shipments/${widget.shipment.id}/resolve', {
+        'outcome': outcome,
+        'note': note,
+      }),
+    );
+    await widget.refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.shipment;
+    final deal = s.money;
+    Widget choice(String title, String effect, String outcome) => Card(
+      clipBehavior: Clip.antiAlias,
+      child: ListTile(
+        title: Text(title),
+        subtitle: Text(effect),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: busy ? null : () => _resolve(outcome, title),
+      ),
+    );
+    String person(Party? p) => p == null ? 'لسه' : '${p.name} · \u200E${p.phone ?? ''}';
+    return PageBody(
+      onRefresh: widget.refresh,
+      children: [
+        Align(alignment: AlignmentDirectional.centerStart, child: ToneChip(s.status.label, s.status.tone)),
+        if (widget.reason case final reason?) NoteBox(reason, title: 'البلاغ', tone: Tone.bad),
+        if (s.status == ShipmentStatus.disputed && deal != null) ...[
+          Text('القرار', style: Theme.of(context).textTheme.titleMedium?.bold),
+          choice(
+            'اعتبرها اتسلمت',
+            'البايع ياخد ${deal.sellerGets.label} والناقل ${deal.carrierGets.label}',
+            'deliver',
+          ),
+          choice(
+            'ترجع، والغلط على المشتري',
+            'بعد الإرجاع المشتري يرجعله ${Money(deal.buyerTotal.piastres - deal.fee.piastres).label}',
+            'return_buyer_fault',
+          ),
+          choice(
+            'ترجع، والغلط على البايع',
+            'المشتري يرجعله ${deal.buyerTotal.label} كامل، والبايع عليه ${deal.fee.label}',
+            'return_seller_fault',
+          ),
+          choice(
+            'رجّع الفلوس للمشتري وبس',
+            'للبضاعة الضايعة: يرجعله ${deal.buyerTotal.label}، والناقل والبايع مش هياخدوا حاجة',
+            'refund',
+          ),
+        ],
+        SectionCard(
+          title: 'الأطراف',
+          children: [
+            InfoRow('المشتري', person(s.buyer)),
+            InfoRow('البايع', person(s.seller)),
+            InfoRow('الناقل', person(s.carrier)),
+          ],
+        ),
+        SectionCard(
+          title: 'الشحنة',
+          children: [
+            InfoRow('الوصف', s.description),
+            InfoRow('من', s.pickup.address),
+            InfoRow('إلى', s.dropoff.address),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final id in s.photos) ServerImage(id, size: 140),
+                if (s.pickupPhoto case final id?) ServerImage(id, size: 140, label: 'صورة وقت الاستلام'),
+              ],
+            ),
+            if (s.pickupPhoto != null) const Text('آخر صورة هي اللي الناقل صوّرها وقت الاستلام.'),
+          ],
+        ),
+        SectionCard(
+          title: 'الفلوس',
+          children: [
+            InfoRow('تمن البضاعة', s.goodsPrice.label),
+            InfoRow('النقل على', s.feePayer.label),
+            if (deal != null) ...[
+              InfoRow('أجرة النقل', deal.fee.label),
+              InfoRow('المشتري', deal.buyerTotal.label, strong: true),
+            ],
+          ],
+        ),
+        SectionCard(
+          title: 'اللي حصل',
+          children: [
+            for (final e in s.events)
+              InfoRow(timeLabel(e.at), '${e.to.label}${e.note == null ? '' : ': ${e.note}'}'),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class AccountsPage extends StatelessWidget {
+  const AccountsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final api = context.api;
+    return Live<Json>(
+      load: () async => await api.send('GET', '/admin/accounts') as Json,
+      every: const Duration(seconds: 20),
+      builder: (context, a, refresh) {
+        String money(String key) => Money(a[key] as int).label;
+        final stuck = _rows(a['unfinishedTransfers']);
+        final debts = _rows(a['debts']);
+        return PageBody(
+          onRefresh: refresh,
+          children: [
+            SectionCard(
+              title: 'المفروض يبقى عند شركة الدفع',
+              children: [
+                InfoRow('الإجمالي', money('atProvider'), strong: true),
+                const Divider(height: 1),
+                InfoRow('محجوز لشحنات شغالة', money('held')),
+                InfoRow('أرصدة المستخدمين', money('owedToUsers')),
+                InfoRow('عمولات التطبيق', money('revenue'), strong: true),
+              ],
+            ),
+            const Text('قارن الإجمالي بكشف شركة الدفع كل يوم.'),
+            SectionCard(
+              title: 'تحويلات لسه ماخلصتش',
+              children: [
+                if (stuck.isEmpty) const Text('كله اتحول.'),
+                for (final t in stuck)
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${t['kind'] == 'refund' ? 'إرجاع' : 'سحب'} · ${Money(t['amount'] as int).label}'
+                          ' · مستخدم ${t['userId']}${t['error'] == null ? '' : '\n${t['error']}'}',
+                        ),
+                      ),
+                      ToneChip(
+                        t['status'] == 'failed' ? 'مانجحش' : 'بيتحول',
+                        t['status'] == 'failed' ? Tone.bad : Tone.held,
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+            SectionCard(
+              title: 'مستخدمين عليهم فلوس',
+              children: [
+                if (debts.isEmpty) const Text('مفيش.'),
+                for (final d in debts) InfoRow('مستخدم ${d['userId']}', Money(d['balance'] as int).label),
+              ],
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+enum _Unit { percent, pounds, minutes, hours, count }
+
+const _settings = <String, (String, _Unit)>{
+  'commission_bps': ('عمولة التطبيق من أجرة النقل', _Unit.percent),
+  'cancel_fee_bps': ('رسوم الإلغاء بعد تحرك الناقل', _Unit.percent),
+  'pay_minutes': ('مهلة الدفع بعد اختيار العرض', _Unit.minutes),
+  'open_hours': ('مدة استقبال العروض', _Unit.hours),
+  'delivery_hours': ('أقصى مدة للتسليم', _Unit.hours),
+  'new_carrier_goods_cap': ('أقصى تمن بضاعة لناقل جديد', _Unit.pounds),
+  'trusted_carrier_goods_cap': ('أقصى تمن بضاعة لناقل موثوق', _Unit.pounds),
+  'trusted_after_trips': ('الناقل يبقى موثوق بعد', _Unit.count),
+};
+
+class SettingsPage extends StatefulWidget {
+  const SettingsPage({super.key});
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> with ActionRunner {
+  late final Map<String, TextEditingController> _fields = {
+    for (final name in _settings.keys) name: TextEditingController(),
+  };
+  Json? _saved;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void dispose() {
+    for (final f in _fields.values) {
+      f.dispose();
+    }
+    super.dispose();
+  }
+
+  // Percentages and pounds are stored a hundred times bigger.
+  bool _isHundredths(String name) => const {_Unit.percent, _Unit.pounds}.contains(_settings[name]!.$2);
+
+  String _text(String name, int value) {
+    if (!_isHundredths(name)) return '$value';
+    final rest = value % 100;
+    return rest == 0 ? '${value ~/ 100}' : '${value ~/ 100}.${rest.toString().padLeft(2, '0')}';
+  }
+
+  void _show(Json values) => setState(() {
+    _saved = values;
+    for (final MapEntry(:key, :value) in _fields.entries) {
+      value.text = _text(key, values[key] as int);
+    }
+  });
+
+  Future<void> _load() => run(() async {
+    final values = await context.api.send('GET', '/admin/settings') as Json;
+    if (mounted) _show(values);
+  });
+
+  Future<void> _save() async {
+    final changed = <String, int>{};
+    for (final MapEntry(:key, :value) in _fields.entries) {
+      final typed = Money.parse(value.text);
+      if (typed == null || (!_isHundredths(key) && typed.piastres % 100 != 0)) {
+        return say('راجع "${_settings[key]!.$1}".');
+      }
+      final number = _isHundredths(key) ? typed.piastres : typed.piastres ~/ 100;
+      if (number != _saved![key]) changed[key] = number;
+    }
+    if (changed.isEmpty) return say('مفيش حاجة اتغيرت.');
+    final api = context.api;
+    final yes = await confirm(
+      context,
+      title: 'تحفظ الإعدادات؟',
+      text: 'هتتطبق على العروض اللي تتختار من دلوقتي. الشحنات اللي اتحدد سعرها مش هتتغير.',
+      yes: 'احفظ',
+    );
+    if (!yes) return;
+    final ok = await run(() async {
+      final values = await api.send('PATCH', '/admin/settings', changed) as Json;
+      if (mounted) _show(values);
+    });
+    if (ok && mounted) say('اتحفظت.');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_saved == null) {
+      return Center(
+        child: busy
+            ? const CircularProgressIndicator()
+            : TextButton(onPressed: _load, child: const Text('حمّل الإعدادات')),
+      );
+    }
+    return PageBody(
+      actions: [FilledButton(onPressed: busy ? null : _save, child: const Text('احفظ'))],
+      children: [
+        for (final MapEntry(:key, :value) in _settings.entries)
+          TextField(
+            controller: _fields[key],
+            keyboardType: TextInputType.number,
+            decoration: InputDecoration(
+              labelText: value.$1,
+              suffixText: switch (value.$2) {
+                _Unit.percent => '%',
+                _Unit.pounds => 'جنيه',
+                _Unit.minutes => 'دقيقة',
+                _Unit.hours => 'ساعة',
+                _Unit.count => 'رحلة',
+              },
+            ),
+          ),
+      ],
+    );
+  }
+}

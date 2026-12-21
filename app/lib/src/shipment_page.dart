@@ -1,0 +1,735 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:torod_core/torod_core.dart';
+
+import 'carrier.dart';
+import 'device.dart' as device;
+import 'home.dart';
+import 'map.dart';
+
+/// One shipment, for whoever is looking: it always says what happens next and
+/// offers only the steps this person can take now.
+class ShipmentPage extends StatelessWidget {
+  const ShipmentPage(this.id, {super.key});
+
+  final int id;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text('شحنة رقم $id')),
+      body: Live<(Shipment, List<Offer>)>(
+        load: () async {
+          final api = context.api;
+          final s = await api.shipment(id);
+          final seesOffers = s.status == ShipmentStatus.open && (s.iAmBuyer || s.iAmSeller);
+          return (s, seesOffers ? await api.offers(id) : const <Offer>[]);
+        },
+        builder: (context, value, refresh) =>
+            _ShipmentView(shipment: value.$1, offers: value.$2, refresh: refresh),
+      ),
+    );
+  }
+}
+
+class _ShipmentView extends StatefulWidget {
+  const _ShipmentView({required this.shipment, required this.offers, required this.refresh});
+
+  final Shipment shipment;
+  final List<Offer> offers;
+  final Future<void> Function() refresh;
+
+  @override
+  State<_ShipmentView> createState() => _ShipmentViewState();
+}
+
+class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
+  Shipment get s => widget.shipment;
+
+  String? _code;
+  Timer? _tracking;
+
+  @override
+  void initState() {
+    super.initState();
+    _track();
+  }
+
+  @override
+  void didUpdateWidget(_ShipmentView old) {
+    super.didUpdateWidget(old);
+    if (old.shipment.status != s.status) _code = null;
+    _track();
+  }
+
+  @override
+  void dispose() {
+    _tracking?.cancel();
+    super.dispose();
+  }
+
+  /// Shares the carrier's place while they are on the job and this page is open.
+  void _track() {
+    final on =
+        s.iAmCarrier &&
+        const {
+          ShipmentStatus.headingToPickup,
+          ShipmentStatus.inTransit,
+          ShipmentStatus.atReceiver,
+          ShipmentStatus.returning,
+        }.contains(s.status);
+    if (on == (_tracking != null)) return;
+    _tracking?.cancel();
+    _tracking = null;
+    if (!on) return;
+    Future<void> share() async {
+      final api = context.api;
+      try {
+        final at = await device.currentLocation();
+        if (mounted) await api.sendLocation(s.id, at.latitude, at.longitude);
+      } on DeviceException {
+        // No permission or no GPS: the trip goes on without live tracking.
+      } on ApiException {
+        // Sent again in 20 seconds.
+      }
+    }
+
+    _tracking = Timer.periodic(const Duration(seconds: 20), (_) => share());
+    share();
+  }
+
+  Future<bool> _do(Future<void> Function(Api api) action) async {
+    final api = context.api;
+    final ok = await run(() => action(api));
+    if (mounted) await widget.refresh();
+    return ok;
+  }
+
+  // ---- steps ----
+
+  Future<void> _pay() async {
+    final api = context.api;
+    ({String url, Money amount})? due;
+    if (!await run(() async => due = await api.pay(s.id)) || !mounted) return;
+    final uri = Uri.parse(due!.url);
+    if (uri.hasScheme) {
+      await run(() => device.open(uri));
+    } else {
+      // Only a development server answers with a path of its own.
+      final yes = await confirm(
+        context,
+        title: 'دفع تجريبي',
+        text: 'السيرفر شغال على وضع التجربة. مفيش فلوس حقيقية هتتدفع. المبلغ: ${due!.amount.label}',
+        yes: 'ادفع',
+      );
+      if (yes) await _do((api) => api.send('POST', due!.url));
+    }
+  }
+
+  Future<void> _cancel() async {
+    final lateFee = s.status == ShipmentStatus.headingToPickup && !s.iAmCarrier ? s.money : null;
+    final yes = await confirm(
+      context,
+      title: 'تلغي الشحنة؟',
+      text: lateFee != null
+          ? 'الناقل اتحرك فعلًا، فهيتخصم منك ${lateFee.cancelFee.label} تعويض ليه.'
+          : s.status == ShipmentStatus.funded || s.status == ShipmentStatus.headingToPickup
+          ? 'المبلغ المحجوز هيرجع كامل للمشتري.'
+          : 'مش هينفع ترجع في الإلغاء.',
+      yes: 'ألغي الشحنة',
+    );
+    if (!yes || !mounted) return;
+    final leaving = s.iAmCarrier && s.status == ShipmentStatus.awaitingPayment;
+    final api = context.api;
+    if (!await run(() => api.cancel(s.id)) || !mounted) return;
+    leaving ? Navigator.pop(context) : await widget.refresh();
+  }
+
+  Future<void> _report() async {
+    final reason = await askText(context, title: 'بلّغ عن مشكلة', hint: 'إيه اللي حصل؟', yes: 'ابعت البلاغ');
+    if (reason != null) await _do((api) => api.dispute(s.id, reason));
+  }
+
+  Future<void> _refuse() async {
+    final fine = await showDialog<bool>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('رافض تستلم ليه؟'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, false),
+            child: const ListTile(
+              title: Text('البضاعة غلط أو تالفة'),
+              subtitle: Text('الفلوس تفضل محجوزة لحد ما نراجع'),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, true),
+            child: ListTile(
+              title: const Text('البضاعة سليمة بس غيرت رأيي'),
+              subtitle: Text('هتتخصم منك أجرة النقل ${s.money!.fee.label} والباقي يرجعلك'),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (fine == null || !mounted) return;
+    final reason = await askText(context, title: 'وضّح السبب', hint: 'السبب', yes: 'أكد الرفض');
+    if (reason != null) await _do((api) => api.refuse(s.id, goodsAreFine: fine, reason: reason));
+  }
+
+  Future<void> _showCode() => run(() async {
+    final code = await context.api.code(s.id);
+    if (mounted) setState(() => _code = code);
+  });
+
+  Future<void> _newCode() => run(() async {
+    final code = await context.api.code(s.id, renew: true);
+    if (mounted) setState(() => _code = code);
+  });
+
+  Future<void> _enterCode({required String title, required String hint, bool photo = false}) async {
+    final api = context.api;
+    final done = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => MessageHost(
+        child: _CodeSheet(
+          title: title,
+          hint: hint,
+          needsPhoto: photo,
+          submit: (code, photoId) => switch (s.status) {
+            ShipmentStatus.headingToPickup => api.pickUp(s.id, code: code, photo: photoId!),
+            ShipmentStatus.returning => api.confirmReturn(s.id, code),
+            _ => api.deliver(s.id, code),
+          },
+        ),
+      ),
+    );
+    if (done ?? false) await widget.refresh();
+  }
+
+  // ---- what to show ----
+
+  ({String title, String text, List<Widget> actions}) get _now {
+    final buyer = s.iAmBuyer, seller = s.iAmSeller, carrier = s.iAmCarrier;
+    Widget main(String label, VoidCallback onTap) =>
+        FilledButton(onPressed: busy ? null : onTap, child: Text(label));
+    Widget other(String label, VoidCallback onTap) =>
+        OutlinedButton(onPressed: busy ? null : onTap, child: Text(label));
+    final cancel = other('إلغاء الشحنة', _cancel);
+
+    switch (s.status) {
+      case ShipmentStatus.awaitingApproval:
+        if (s.needsMyApproval) {
+          return (
+            title: 'موافق على الشحنة دي؟',
+            text: s.seller == null
+                ? 'أنت البايع. المشتري هيدفع مقدم، وتاخد فلوسك أول ما يستلم.'
+                : 'أنت المشتري. هتدفع مقدم، والمبلغ يفضل محجوز لحد ما تعاين وتستلم.',
+            actions: [
+              main('موافق', () => _do((api) => api.answer(s.id, accept: true))),
+              other('مش موافق', () async {
+                final yes = await confirm(
+                  context,
+                  title: 'ترفض الشحنة؟',
+                  text: 'الشحنة هتتلغي عند الطرفين.',
+                  yes: 'أرفض',
+                );
+                if (yes) await _do((api) => api.answer(s.id, accept: false));
+              }),
+            ],
+          );
+        }
+        return (
+          title: 'مستنيين الطرف التاني',
+          text: 'لازم يفتح Torod Now برقمه ويوافق. ابعتله رسالة عشان يعرف.',
+          actions: [
+            main('بلّغه على واتساب', () {
+              const message = 'عملت شحنة بينا على Torod Now. افتح التطبيق برقمك ووافق عليها.';
+              run(() => device.open(Uri.https('wa.me', '/', {'text': message})));
+            }),
+            cancel,
+          ],
+        );
+      case ShipmentStatus.open:
+        if (!buyer && !seller) {
+          return (
+            title: 'الشحنة متاحة',
+            text: 'ابعت سعرك للعميل.',
+            actions: [
+              main('ابعت عرض سعر', () async {
+                if (await showOfferSheet(context, s)) await widget.refresh();
+              }),
+            ],
+          );
+        }
+        return (
+          title: widget.offers.isEmpty ? 'بندور على ناقلين' : 'وصلك ${widget.offers.length} عرض',
+          text: s.iChoose
+              ? (widget.offers.isEmpty ? 'العروض هتظهر هنا أول ما توصل.' : 'اختار العرض اللي يناسبك.')
+              : 'الطرف التاني هو اللي بيختار العرض، لأنه اللي بيدفع النقل.',
+          actions: [cancel],
+        );
+      case ShipmentStatus.awaitingPayment:
+        final until = s.payBefore == null ? '' : ' قبل ${timeLabel(s.payBefore!)}';
+        return buyer
+            ? (
+                title: 'ادفع عشان الناقل يتحرك',
+                text: 'المبلغ هيفضل محجوز لحد ما تستلم. ادفع$until.',
+                actions: [main('ادفع ${s.money!.buyerTotal.label}', _pay), cancel],
+              )
+            : (
+                title: 'مستنيين المشتري يدفع',
+                text: carrier ? 'ماتتحركش قبل ما نقولك إن الفلوس اتحجزت.' : 'أول ما يدفع الناقل هيتحرك.',
+                actions: [cancel],
+              );
+      case ShipmentStatus.funded:
+        return carrier
+            ? (
+                title: 'الفلوس اتحجزت، تقدر تتحرك',
+                text: 'هتاخد ${s.money!.carrierGets.label} بعد التسليم.',
+                actions: [main('أنا في الطريق للاستلام', () => _do((api) => api.head(s.id))), cancel],
+              )
+            : (
+                title: 'الفلوس محجوزة في أمان',
+                text: 'الناقل هيتحرك للاستلام. الإلغاء مجاني لحد ما يتحرك.',
+                actions: [cancel],
+              );
+      case ShipmentStatus.headingToPickup:
+        if (carrier) {
+          return (
+            title: 'روح استلم الشحنة',
+            text: 'اتأكد إن البضاعة زي الصور، صوّرها، وخد كود الاستلام من البايع.',
+            actions: [
+              main(
+                'استلمت الشحنة',
+                () => _enterCode(title: 'استلام الشحنة', hint: 'الكود اللي مع البايع', photo: true),
+              ),
+              cancel,
+            ],
+          );
+        }
+        return (
+          title: 'الناقل رايح يستلم',
+          text: seller ? 'ادي الكود للناقل بعد ما تسلمه البضاعة.' : 'هنبلغك أول ما يستلم الشحنة.',
+          actions: [if (seller) ..._codeActions('اعرض كود تسليم الناقل', main, other), cancel],
+        );
+      case ShipmentStatus.inTransit:
+        return carrier
+            ? (
+                title: 'وصّل الشحنة',
+                text: 'لما توصل عند المستلم دوس الزرار عشان يعاين.',
+                actions: [main('وصلت عند المستلم', () => _do((api) => api.arrive(s.id)))],
+              )
+            : (
+                title: 'الشحنة في الطريق',
+                text: buyer ? 'كود الاستلام هيظهرلك لما الناقل يوصل.' : 'فلوسك هتتحول أول ما المشتري يستلم.',
+                actions: const [],
+              );
+      case ShipmentStatus.atReceiver:
+        if (carrier) {
+          return (
+            title: 'خلي المستلم يعاين',
+            text: 'بعد ما يتأكد هيديك كود من 6 أرقام.',
+            actions: [
+              main(
+                'أدخل كود التسليم',
+                () => _enterCode(title: 'تسليم الشحنة', hint: 'الكود اللي مع المستلم'),
+              ),
+            ],
+          );
+        }
+        if (!buyer) {
+          return (title: 'الناقل عند المستلم', text: 'المشتري بيعاين الشحنة دلوقتي.', actions: const []);
+        }
+        return (
+          title: 'عاين الشحنة الأول',
+          text: 'ماتديش الكود قبل ما تتأكد من البضاعة. بعد الكود الفلوس بتتحول فورًا ومش هترجع.',
+          actions: [..._codeActions('عاينت، اعرض كود الاستلام', main, other), other('مش هستلم', _refuse)],
+        );
+      case ShipmentStatus.returning:
+        if (carrier) {
+          return (
+            title: 'رجّع البضاعة للبايع',
+            text: 'خد منه كود الإرجاع عشان حسابك يتقفل.',
+            actions: [
+              main('رجّعت البضاعة', () => _enterCode(title: 'إرجاع الشحنة', hint: 'الكود اللي مع البايع')),
+            ],
+          );
+        }
+        return (
+          title: 'البضاعة راجعة للبايع',
+          text: seller
+              ? 'ادي الكود للناقل بعد ما تستلم بضاعتك.'
+              : 'فلوسك هترجعلك أول ما البايع يستلم بضاعته.',
+          actions: [if (seller) ..._codeActions('اعرض كود الإرجاع', main, other)],
+        );
+      case ShipmentStatus.disputed:
+        return (
+          title: 'بنراجع البلاغ',
+          text: 'الفلوس محجوزة ومحدش هياخدها قبل القرار. هنبلغك بالنتيجة.',
+          actions: const [],
+        );
+      case ShipmentStatus.delivered:
+        return (
+          title: 'الشحنة اتسلمت',
+          text: carrier
+              ? 'اتضاف لمحفظتك ${s.money!.carrierGets.label}.'
+              : seller && s.isSale
+              ? 'اتضاف لمحفظتك ${s.money!.sellerGets.label}.'
+              : 'شكرًا إنك استخدمت Torod Now.',
+          actions: const [],
+        );
+      case ShipmentStatus.returned:
+        return (title: 'البضاعة رجعت للبايع', text: 'الحساب اتقفل.', actions: const []);
+      case ShipmentStatus.resolved:
+        return (title: 'البلاغ اتقفل', text: 'المبلغ رجع كامل للمشتري.', actions: const []);
+      case ShipmentStatus.cancelled:
+        return (
+          title: 'الشحنة اتلغت',
+          text: s.money != null && buyer
+              ? 'لو كنت دفعت، المبلغ راجعلك. تابعه من محفظتك.'
+              : 'مفيش حاجة مطلوبة منك.',
+          actions: const [],
+        );
+      case ShipmentStatus.expired:
+        return (title: 'الشحنة انتهت مدتها', text: 'تقدر تعمل شحنة جديدة بسعر أعلى.', actions: const []);
+    }
+  }
+
+  List<Widget> _codeActions(
+    String label,
+    Widget Function(String, VoidCallback) main,
+    Widget Function(String, VoidCallback) other,
+  ) => [if (_code == null) main(label, _showCode) else other('غيّر الكود', _newCode)];
+
+  bool get _canReport => const {
+    ShipmentStatus.funded,
+    ShipmentStatus.headingToPickup,
+    ShipmentStatus.inTransit,
+    ShipmentStatus.atReceiver,
+    ShipmentStatus.returning,
+  }.contains(s.status);
+
+  @override
+  Widget build(BuildContext context) {
+    final now = _now;
+    final map = s.carrierAt;
+    final people = [
+      if (s.buyer case final p?) ('المشتري', p),
+      if (s.seller case final p? when s.isSale) ('البايع', p),
+      if (s.carrier case final p?) ('الناقل', p),
+    ];
+    final myId = SessionScope.of(context).me?.id;
+    final toRate = s.status == ShipmentStatus.delivered || s.status == ShipmentStatus.returned
+        ? people.where((p) => p.$2.id != myId && !s.ratedByMe.contains(p.$2.id)).toList()
+        : const <(String, Party)>[];
+
+    return PageBody(
+      onRefresh: widget.refresh,
+      actions: now.actions,
+      children: [
+        Align(alignment: AlignmentDirectional.centerStart, child: ToneChip(s.status.label, s.status.tone)),
+        NoteBox(now.text, title: now.title, tone: s.status.tone),
+        if (_code case final code?) _CodeCard(code),
+        for (final (label, person) in toRate)
+          _RateCard(
+            label: label,
+            name: person.name,
+            onRate: (stars) async {
+              if (await _do((api) => api.rate(s.id, to: person.id, stars: stars)) && mounted) {
+                say('شكرًا على تقييمك.');
+              }
+            },
+          ),
+        for (final offer in widget.offers)
+          _OfferCard(
+            offer,
+            onChoose: !s.iChoose || busy
+                ? null
+                : () async {
+                    final yes = await confirm(
+                      context,
+                      title: 'تختار عرض ${offer.carrierName}؟',
+                      text: 'سعر النقل ${offer.price.label}.',
+                      yes: 'أختار العرض',
+                    );
+                    if (yes) await _do((api) => api.choose(s.id, offer));
+                  },
+          ),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(16),
+          child: SizedBox(
+            height: 200,
+            child: TorodMap(
+              pickup: s.pickup.point,
+              dropoff: s.dropoff.point,
+              carrier: map == null ? null : LatLng(map.lat, map.lng),
+            ),
+          ),
+        ),
+        SectionCard(
+          title: 'الشحنة',
+          children: [
+            RouteLine(from: s.pickup.address, to: s.dropoff.address),
+            InfoRow('الوصف', s.description),
+            InfoRow('النوع', s.category.label),
+            InfoRow('الوزن', '${s.weightKg} كيلو'),
+            InfoRow('العربية', s.vehicle.label),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final id in s.photos) ServerImage(id),
+                if (s.pickupPhoto case final id?) ServerImage(id, label: 'صورة وقت الاستلام'),
+              ],
+            ),
+          ],
+        ),
+        _moneyCard(),
+        if (people.isNotEmpty)
+          SectionCard(
+            title: 'الأطراف',
+            children: [
+              for (final (label, person) in people)
+                Row(
+                  children: [
+                    Expanded(child: InfoRow(label, person.name)),
+                    if (person.phone case final phone? when person.id != myId)
+                      IconButton(
+                        tooltip: 'اتصل بـ${person.name}',
+                        icon: const Icon(Icons.call_outlined),
+                        onPressed: () => run(() => device.call(phone)),
+                      ),
+                  ],
+                ),
+              if (people.length > 1 && people.every((p) => p.$2.phone == null || p.$2.id == myId))
+                Text('الأرقام بتظهر بعد الدفع.', style: Theme.of(context).textTheme.bodyMedium?.muted),
+            ],
+          ),
+        if (s.events.isNotEmpty)
+          SectionCard(
+            title: 'اللي حصل',
+            children: [for (final e in s.events.reversed) InfoRow(timeLabel(e.at), e.to.label)],
+          ),
+        if (_canReport)
+          TextButton.icon(
+            onPressed: busy ? null : _report,
+            icon: const Icon(Icons.report_outlined),
+            label: const Text('بلّغ عن مشكلة'),
+          ),
+      ],
+    );
+  }
+
+  Widget _moneyCard() {
+    final deal = s.money;
+    return SectionCard(
+      title: 'الفلوس',
+      children: [
+        if (s.isSale) InfoRow('تمن البضاعة', s.goodsPrice.label),
+        if (deal == null) ...[
+          InfoRow('سعر النقل المقترح', s.askedFee.label),
+          if (s.isSale) InfoRow('النقل على', s.feePayer.label),
+        ] else ...[
+          InfoRow('أجرة النقل', deal.fee.label),
+          if (s.isSale) InfoRow('النقل على', s.feePayer.label),
+          const Divider(height: 1),
+          if (s.iAmBuyer) InfoRow('إجمالي المشتري', deal.buyerTotal.label, strong: true),
+          if (s.iAmSeller && s.isSale) InfoRow('البايع هياخد', deal.sellerGets.label, strong: true),
+          if (s.iAmCarrier) ...[
+            InfoRow('عمولة التطبيق', deal.commission.label),
+            InfoRow('هتاخد', deal.carrierGets.label, strong: true),
+          ],
+        ],
+      ],
+    );
+  }
+}
+
+class _CodeCard extends StatelessWidget {
+  const _CodeCard(this.code);
+  final String code;
+
+  @override
+  Widget build(BuildContext context) {
+    return SectionCard(
+      children: [
+        const Text('الكود', textAlign: TextAlign.center),
+        Semantics(
+          label: 'الكود ${code.split('').join(' ')}',
+          excludeSemantics: true,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              code,
+              textDirection: TextDirection.ltr,
+              style: const TextStyle(
+                fontSize: 44,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 10,
+                color: Brand.navy,
+              ),
+            ),
+          ),
+        ),
+        const Text('قوله للناقل وهو قدامك بس. ماتبعتوش في رسالة.', textAlign: TextAlign.center),
+      ],
+    );
+  }
+}
+
+class _OfferCard extends StatelessWidget {
+  const _OfferCard(this.offer, {required this.onChoose});
+
+  final Offer offer;
+  final VoidCallback? onChoose;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final rating = offer.rating;
+    return SectionCard(
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(offer.carrierName, style: text.titleMedium?.bold),
+                  Text(
+                    '${rating == null ? 'لسه مفيش تقييم' : 'تقييم ${rating.toStringAsFixed(1)} من 5'}'
+                    ' · ${offer.trips} رحلة · يوصل خلال ${etaLabel(offer.etaMinutes)}',
+                    style: text.bodyMedium?.muted,
+                  ),
+                ],
+              ),
+            ),
+            Text(offer.price.label, style: text.titleLarge?.bold),
+          ],
+        ),
+        if (onChoose != null) FilledButton(onPressed: onChoose, child: const Text('أختار العرض ده')),
+      ],
+    );
+  }
+}
+
+class _RateCard extends StatelessWidget {
+  const _RateCard({required this.label, required this.name, required this.onRate});
+
+  final String label;
+  final String name;
+  final ValueChanged<int> onRate;
+
+  @override
+  Widget build(BuildContext context) {
+    return SectionCard(
+      title: 'قيّم $label: $name',
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            for (var stars = 1; stars <= 5; stars++)
+              IconButton(
+                tooltip: '$stars من 5',
+                iconSize: 36,
+                icon: const Icon(Icons.star_border_rounded),
+                onPressed: () => onRate(stars),
+              ),
+          ],
+        ),
+        Text(
+          '1 وحش، 5 ممتاز',
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.bodyMedium?.muted,
+        ),
+      ],
+    );
+  }
+}
+
+class _CodeSheet extends StatefulWidget {
+  const _CodeSheet({required this.title, required this.hint, required this.needsPhoto, required this.submit});
+
+  final String title;
+  final String hint;
+  final bool needsPhoto;
+  final Future<void> Function(String code, String? photoId) submit;
+
+  @override
+  State<_CodeSheet> createState() => _CodeSheetState();
+}
+
+class _CodeSheetState extends State<_CodeSheet> with ActionRunner {
+  final _code = TextEditingController();
+  ({Uint8List bytes, String id})? _photo;
+  String? _problem;
+
+  @override
+  void dispose() {
+    _code.dispose();
+    super.dispose();
+  }
+
+  // Problems are shown inside the sheet, next to the field.
+  @override
+  void say(String message) => setState(() => _problem = message);
+
+  Future<void> _takePhoto() => run(() async {
+    final api = context.api;
+    final bytes = await device.takePhoto(camera: true);
+    if (bytes == null) return;
+    final id = await api.upload(bytes);
+    if (mounted) setState(() => _photo = (bytes: bytes, id: id));
+  });
+
+  Future<void> _submit() async {
+    final code = latinDigits(_code.text.trim());
+    if (widget.needsPhoto && _photo == null) return say('صوّر الشحنة الأول.');
+    if (code.length != 6) return say('الكود 6 أرقام.');
+    setState(() => _problem = null);
+    if (await run(() => widget.submit(code, _photo?.id)) && mounted) Navigator.pop(context, true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(16, 24, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 12,
+        children: [
+          Text(widget.title, style: Theme.of(context).textTheme.titleLarge?.bold),
+          if (widget.needsPhoto) ...[
+            if (_photo case final photo?)
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Image.memory(photo.bytes, height: 140, fit: BoxFit.cover),
+              ),
+            OutlinedButton.icon(
+              onPressed: busy ? null : _takePhoto,
+              icon: const Icon(Icons.photo_camera_outlined),
+              label: Text(_photo == null ? 'صوّر الشحنة' : 'صوّر تاني'),
+            ),
+          ],
+          TextField(
+            controller: _code,
+            keyboardType: TextInputType.number,
+            textDirection: TextDirection.ltr,
+            inputFormatters: [LengthLimitingTextInputFormatter(6)],
+            decoration: InputDecoration(labelText: widget.hint, errorText: _problem, errorMaxLines: 3),
+          ),
+          FilledButton(onPressed: busy ? null : _submit, child: const Text('تأكيد')),
+        ],
+      ),
+    );
+  }
+}

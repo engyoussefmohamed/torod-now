@@ -1,0 +1,135 @@
+namespace Torod.Api;
+
+public static class Admin
+{
+    public sealed record CarrierDecision(string Status, string? Note = null);
+    public sealed record VehicleDecision(string Status);
+    public sealed record Resolution(string Outcome, string Note);
+    public sealed record AccountChange(string? Role = null, bool? Blocked = null);
+
+    public static void Map(IEndpointRouteBuilder root)
+    {
+        var app = root.MapGroup("/admin").WithMetadata(new Needs("staff"));
+        var adminOnly = new Needs("admin");
+
+        app.MapGet("carriers", (Db db) => db.Read(async sql =>
+        {
+            var people = await sql.Rows(
+                """
+                SELECT c.user_id AS userId, u.name, u.phone, c.status, c.note, c.id_front_file AS idFront,
+                  c.id_back_file AS idBack, c.selfie_file AS selfie
+                FROM carrier_profiles c JOIN users u ON u.id = c.user_id
+                ORDER BY c.status = 'pending' DESC, c.updated_at DESC LIMIT 200
+                """);
+            var vehicles = await sql.Rows(
+                "SELECT id, user_id AS userId, kind, plate, status, licence_file AS licence FROM vehicles WHERE user_id IN @ids",
+                new { ids = people.Select(p => p["userId"]).ToArray() });
+            foreach (var p in people) p["vehicles"] = vehicles.Where(v => Equals(v["userId"], p["userId"]));
+            return people;
+        }));
+
+        app.MapPatch("carriers/{id:long}", async (User me, long id, CarrierDecision b, Db db) =>
+        {
+            Check.OneOf(b.Status, "status", "approved", "rejected", "suspended");
+            var note = b.Note is null ? null : Check.Text(b.Note, "note", 0, 300);
+            if (id == me.Id) throw new AppError("conflict_of_interest");
+            await db.Tx(async sql =>
+            {
+                var found = await sql.Run("UPDATE carrier_profiles SET status = @Status, note = @note WHERE user_id = @id",
+                    new { b.Status, note, id });
+                if (found == 0) throw new AppError("not_found");
+                await ShipmentService.Audit(sql, me, "carrier.status", $"user:{id}", new { b.Status, note });
+            });
+            return Results.NoContent();
+        });
+
+        app.MapPatch("vehicles/{id:long}", async (User me, long id, VehicleDecision b, Db db) =>
+        {
+            Check.OneOf(b.Status, "status", "approved", "rejected");
+            await db.Tx(async sql =>
+            {
+                var owner = await sql.Value<long?>("SELECT user_id FROM vehicles WHERE id = @id FOR UPDATE", new { id })
+                    ?? throw new AppError("not_found");
+                if (owner == me.Id) throw new AppError("conflict_of_interest");
+                await sql.Run("UPDATE vehicles SET status = @Status WHERE id = @id", new { b.Status, id });
+                await ShipmentService.Audit(sql, me, "vehicle.status", $"vehicle:{id}", b);
+            });
+            return Results.NoContent();
+        });
+
+        app.MapGet("disputes", (Db db) => db.Read(sql => sql.Rows(
+            """
+            SELECT id, shipment_id AS shipmentId, reason, status, outcome, note, opened_by AS openedBy, created_at AS at
+            FROM disputes ORDER BY status = 'open' DESC, id DESC LIMIT 200
+            """)));
+
+        app.MapPost("shipments/{id:long}/resolve", (User me, long id, Resolution b, ShipmentService s) =>
+            s.Resolve(me, id, b.Outcome, b.Note));
+
+        app.MapGet("shipments", (Db db) => db.Read(sql => sql.Rows(
+            """
+            SELECT id, status, description, goods_price AS goodsPrice, fee, created_at AS createdAt
+            FROM shipments ORDER BY id DESC LIMIT 200
+            """)));
+
+        // Totals to compare with the payment company's statement.
+        app.MapGet("accounts", (Db db) => db.Read(async sql =>
+        {
+            var totals = (await sql.All<(string Account, long Total)>(
+                "SELECT account, CAST(SUM(amount) AS SIGNED) FROM ledger_entries GROUP BY account")).ToDictionary(r => r.Account, r => r.Total);
+            return new
+            {
+                atProvider = -totals.GetValueOrDefault("provider"), held = totals.GetValueOrDefault("escrow"),
+                owedToUsers = totals.GetValueOrDefault("user"), revenue = totals.GetValueOrDefault("revenue"),
+                unfinishedTransfers = await sql.Rows(
+                    """
+                    SELECT id, kind, user_id AS userId, amount, status, error FROM transfers
+                    WHERE status <> 'done' ORDER BY created_at LIMIT 200
+                    """),
+                debts = await sql.Rows(
+                    """
+                    SELECT owner_id AS userId, CAST(SUM(amount) AS SIGNED) AS balance FROM ledger_entries
+                    WHERE account = 'user' GROUP BY owner_id HAVING balance < 0
+                    """),
+            };
+        })).WithMetadata(adminOnly);
+
+        app.MapGet("settings", (Db db) => db.Read(async sql => (await Settings.Read(sql)).Values));
+
+        app.MapPatch("settings", async (User me, Dictionary<string, long> body, Db db) =>
+        {
+            foreach (var (name, value) in body)
+            {
+                Check.That(Settings.Rules.ContainsKey(name), name, "unknown setting");
+                var rule = Settings.Rules[name];
+                Check.That(value >= rule.Min && value <= rule.Max, name, $"{rule.Min} to {rule.Max}");
+            }
+            return await db.Tx(async sql =>
+            {
+                foreach (var (name, value) in body)
+                    await sql.Run("REPLACE INTO settings (name, value) VALUES (@name, @value)", new { name, value });
+                await ShipmentService.Audit(sql, me, "settings", "settings", body);
+                return (await Settings.Read(sql)).Values;
+            });
+        }).WithMetadata(adminOnly);
+
+        app.MapPatch("users/{id:long}", async (User me, long id, AccountChange b, Db db) =>
+        {
+            if (b.Role is not null) Check.OneOf(b.Role, "role", "user", "staff", "admin");
+            Check.That(b.Role is not null || b.Blocked is not null, "role", "role or blocked");
+            if (id == me.Id) throw new AppError("forbidden"); // so the last admin can't lock everyone out
+            await db.Tx(async sql =>
+            {
+                var found = await sql.Run(
+                    "UPDATE users SET role = COALESCE(@Role, role), blocked = COALESCE(@Blocked, blocked) WHERE id = @id",
+                    new { b.Role, b.Blocked, id });
+                if (found == 0) throw new AppError("not_found");
+                await ShipmentService.Audit(sql, me, "user", $"user:{id}", b);
+            });
+            return Results.NoContent();
+        }).WithMetadata(adminOnly);
+
+        app.MapGet("audit", (Db db) => db.Read(sql => sql.Rows("SELECT * FROM audit_log ORDER BY id DESC LIMIT 200")))
+            .WithMetadata(adminOnly);
+    }
+}

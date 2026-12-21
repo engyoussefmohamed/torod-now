@@ -1,0 +1,143 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+
+import 'models.dart';
+
+/// A failure the user can read and act on.
+class ApiException implements Exception {
+  const ApiException(this.code, this.message);
+  static const offline = ApiException('offline', 'مفيش نت. اتأكد من الاتصال وجرب تاني.');
+
+  final String code;
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// The only way the apps talk to the server.
+class Api {
+  Api(this.base, {http.Client? client}) : _http = client ?? http.Client();
+
+  final Uri base;
+  final http.Client _http;
+  String? token;
+
+  /// Called when the server no longer accepts [token].
+  VoidCallback? onSignedOut;
+
+  Map<String, String> get authHeaders => {'authorization': 'Bearer $token'};
+  Uri url(String path) => base.resolve(path.startsWith('/') ? path.substring(1) : path);
+
+  Future<dynamic> send(String method, String path, [Object? body]) async {
+    final request = http.Request(method, url(path));
+    if (token != null) request.headers.addAll(authHeaders);
+    if (body != null) {
+      request.headers['content-type'] = 'application/json';
+      request.body = jsonEncode(body);
+    }
+    return _read(request);
+  }
+
+  Future<dynamic> _read(http.BaseRequest request) async {
+    final sentToken = token;
+    final http.Response response;
+    try {
+      response = await http.Response.fromStream(
+        await _http.send(request).timeout(const Duration(seconds: 30)),
+      ).timeout(const Duration(seconds: 30));
+    } on http.ClientException {
+      throw ApiException.offline;
+    } on TimeoutException {
+      throw ApiException.offline;
+    }
+    Object? body;
+    try {
+      body = response.bodyBytes.isEmpty ? null : jsonDecode(utf8.decode(response.bodyBytes));
+    } on FormatException {
+      body = null;
+    }
+    if (response.statusCode < 300) return body;
+    final code = body is Json ? body['code'] as String? : null;
+    if (response.statusCode == 401 && code == 'login_required' && sentToken == token) {
+      onSignedOut?.call();
+    }
+    throw ApiException(
+      code ?? 'server',
+      code == null ? 'السيرفر مش بيرد صح. جرب تاني بعد شوية.' : (body! as Json)['message'] as String,
+    );
+  }
+
+  Future<String> upload(Uint8List bytes) async {
+    final request = http.MultipartRequest('POST', url('/files'))
+      ..headers.addAll(authHeaders)
+      ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: 'photo'));
+    return ((await _read(request)) as Json)['id'] as String;
+  }
+
+  Future<List<T>> _list<T>(String path, T Function(Json) from) async => [
+    for (final j in await send('GET', path) as List) from(j as Json),
+  ];
+
+  // Account
+  Future<String?> startLogin(String phone) async =>
+      ((await send('POST', '/auth/start', {'phone': phone})) as Json)['devCode'] as String?;
+  Future<String> verifyLogin(String phone, String code) async =>
+      ((await send('POST', '/auth/verify', {'phone': phone, 'code': code})) as Json)['token'] as String;
+  Future<Me> me() async => Me.from(await send('GET', '/me') as Json);
+  Future<Me> rename(String name) async => Me.from(await send('PATCH', '/me', {'name': name}) as Json);
+  Future<void> logout() => send('POST', '/auth/logout');
+  Future<void> deleteAccount() => send('DELETE', '/me');
+  Future<List<Notice>> notices() => _list('/notifications', Notice.from);
+
+  // Shipments
+  Future<List<ShipmentSummary>> shipments() => _list('/shipments', ShipmentSummary.from);
+  Future<Shipment> shipment(int id) async => Shipment.from(await send('GET', '/shipments/$id') as Json);
+  Future<Shipment> create(Json draft) async => Shipment.from(await send('POST', '/shipments', draft) as Json);
+  Future<void> answer(int id, {required bool accept}) =>
+      send('POST', '/shipments/$id/answer', {'accept': accept});
+  Future<List<Offer>> offers(int id) => _list('/shipments/$id/offers', Offer.from);
+  Future<void> choose(int id, Offer offer) =>
+      send('POST', '/shipments/$id/choose', {'offerId': offer.id, 'price': offer.price.piastres});
+  Future<({String url, Money amount})> pay(int id) async {
+    final j = await send('POST', '/shipments/$id/pay') as Json;
+    return (url: j['url'] as String, amount: Money(j['amount'] as int));
+  }
+
+  Future<String> code(int id, {bool renew = false}) async =>
+      ((await send(renew ? 'POST' : 'GET', '/shipments/$id/code')) as Json)['code'] as String;
+  Future<void> cancel(int id) => send('POST', '/shipments/$id/cancel');
+  Future<void> refuse(int id, {required bool goodsAreFine, required String reason}) =>
+      send('POST', '/shipments/$id/refuse', {'goodsAreFine': goodsAreFine, 'reason': reason});
+  Future<void> dispute(int id, String reason) => send('POST', '/shipments/$id/dispute', {'reason': reason});
+  Future<void> rate(int id, {required int to, required int stars}) =>
+      send('POST', '/shipments/$id/ratings', {'to': to, 'stars': stars});
+
+  // Carrying
+  Future<CarrierAccount> carrier() async => CarrierAccount.from(await send('GET', '/carrier') as Json);
+  Future<void> applyAsCarrier({required String idFront, required String idBack, required String selfie}) =>
+      send('POST', '/carrier', {'idFront': idFront, 'idBack': idBack, 'selfie': selfie});
+  Future<void> addVehicle({required VehicleKind kind, required String plate, required String licence}) =>
+      send('POST', '/carrier/vehicles', {'kind': kind.name, 'plate': plate, 'licence': licence});
+  Future<List<ShipmentSummary>> nearby(double lat, double lng, {int km = 50}) =>
+      _list('/shipments/nearby?lat=$lat&lng=$lng&km=$km', ShipmentSummary.from);
+  Future<void> offer(int id, {required Money price, required int etaMinutes}) =>
+      send('POST', '/shipments/$id/offers', {'price': price.piastres, 'etaMinutes': etaMinutes});
+  Future<void> withdrawOffer(int id) => send('DELETE', '/shipments/$id/offers');
+  Future<void> head(int id) => send('POST', '/shipments/$id/head');
+  Future<void> pickUp(int id, {required String code, required String photo}) =>
+      send('POST', '/shipments/$id/pickup', {'code': code, 'photo': photo});
+  Future<void> arrive(int id) => send('POST', '/shipments/$id/arrive');
+  Future<void> deliver(int id, String code) => send('POST', '/shipments/$id/deliver', {'code': code});
+  Future<void> confirmReturn(int id, String code) => send('POST', '/shipments/$id/returned', {'code': code});
+  Future<void> sendLocation(int id, double lat, double lng) =>
+      send('POST', '/shipments/$id/location', {'lat': lat, 'lng': lng});
+
+  // Wallet
+  Future<Wallet> wallet() async => Wallet.from(await send('GET', '/wallet') as Json);
+  Future<void> withdraw({required String key, required Money amount, required String destination}) =>
+      send('POST', '/wallet/withdraw', {'key': key, 'amount': amount.piastres, 'destination': destination});
+}

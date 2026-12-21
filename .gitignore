@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.devdb/
+uploads/
+.env
+*.log
+build/
+.dart_tool/
+e2e/shots/
+e2e/uploads/
+e2e/box.png
+key.properties
+*.jks
+*.keystore
+bin/
+obj/
