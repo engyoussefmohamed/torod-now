@@ -160,8 +160,10 @@ class Api {
   Future<void> arrive(int id) => send('POST', '/shipments/$id/arrive');
   Future<void> deliver(int id, String code) => send('POST', '/shipments/$id/deliver', {'code': code});
   Future<void> confirmReturn(int id, String code) => send('POST', '/shipments/$id/returned', {'code': code});
-  Future<void> sendLocation(int id, double lat, double lng) =>
-      send('POST', '/shipments/$id/location', {'lat': lat, 'lng': lng});
+
+  /// Shows where I am to everyone I'm carrying for now. Returns how many shipments that is.
+  Future<int> sendLocation(double lat, double lng) async =>
+      ((await send('POST', '/carrier/location', {'lat': lat, 'lng': lng})) as Json)['active'] as int;
 
   // Wallet
   Future<Wallet> wallet() async => Wallet.from(await send('GET', '/wallet') as Json);

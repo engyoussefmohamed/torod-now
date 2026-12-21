@@ -1,0 +1,18 @@
+@API@ {
+	encode
+	reverse_proxy 127.0.0.1:3000
+}
+
+@ADMIN@ {
+	root * /opt/torod/current/admin
+	encode
+	header {
+		X-Frame-Options DENY
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		# Otherwise browsers may keep showing the version before an update.
+		Cache-Control no-cache
+	}
+	try_files {path} /index.html
+	file_server
+}

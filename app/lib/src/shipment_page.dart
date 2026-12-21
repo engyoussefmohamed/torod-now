@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/services.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,6 +8,7 @@ import 'device.dart' as device;
 import 'home.dart';
 import 'map.dart';
 import 'pay.dart';
+import 'tracking.dart';
 
 /// One shipment, for whoever is looking: it always says what happens next and
 /// offers only the steps this person can take now.
@@ -64,55 +63,19 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
   Shipment get s => widget.shipment;
 
   String? _code;
-  Timer? _tracking;
 
   @override
   void initState() {
     super.initState();
-    _track();
+    if (s.iAmCarrier) Tracker.current?.check(ask: true);
   }
 
   @override
   void didUpdateWidget(_ShipmentView old) {
     super.didUpdateWidget(old);
-    if (old.shipment.status != s.status) _code = null;
-    _track();
-  }
-
-  @override
-  void dispose() {
-    _tracking?.cancel();
-    super.dispose();
-  }
-
-  /// Shares the carrier's place while they are on the job and this page is open.
-  void _track() {
-    final on =
-        s.iAmCarrier &&
-        const {
-          ShipmentStatus.headingToPickup,
-          ShipmentStatus.inTransit,
-          ShipmentStatus.atReceiver,
-          ShipmentStatus.returning,
-        }.contains(s.status);
-    if (on == (_tracking != null)) return;
-    _tracking?.cancel();
-    _tracking = null;
-    if (!on) return;
-    Future<void> share() async {
-      final api = context.api;
-      try {
-        final at = await device.currentLocation();
-        if (mounted) await api.sendLocation(s.id, at.latitude, at.longitude);
-      } on DeviceException {
-        // No permission or no GPS: the trip goes on without live tracking.
-      } on ApiException {
-        // Sent again in 20 seconds.
-      }
-    }
-
-    _tracking = Timer.periodic(const Duration(seconds: 20), (_) => share());
-    share();
+    if (old.shipment.status == s.status) return;
+    _code = null;
+    if (s.iAmCarrier) Tracker.current?.check(ask: true);
   }
 
   Future<bool> _do(Future<void> Function(Api api) action) async {
@@ -525,6 +488,7 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
         Align(alignment: AlignmentDirectional.centerStart, child: ToneChip(s.status.label, s.status.tone)),
         NoteBox(now.text, title: now.title, tone: s.status.tone),
         if (_code case final code?) _CodeCard(code),
+        if (s.iAmCarrier && s.status.isTracked) const SharingNote(),
         for (final r in s.reports)
           SectionCard(
             title: 'البلاغ',
@@ -575,6 +539,8 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
             ),
           ),
         ),
+        if (map != null && s.status.isTracked && !s.iAmCarrier)
+          Text('مكان الناقل ${timeLabel(map.at)}', style: Theme.of(context).textTheme.bodyMedium?.muted),
         SectionCard(
           title: 'الشحنة',
           children: [

@@ -10,6 +10,7 @@ import 'device.dart' as device;
 import 'map.dart';
 import 'new_shipment.dart';
 import 'shipment_page.dart';
+import 'tracking.dart';
 import 'wallet.dart';
 
 class HomePage extends StatefulWidget {
@@ -21,6 +22,21 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   int _tab = 0;
+
+  // As long as someone is logged in, whatever page is open.
+  late final _tracker = Tracker(context.api);
+
+  @override
+  void initState() {
+    super.initState();
+    _tracker.check();
+  }
+
+  @override
+  void dispose() {
+    _tracker.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {

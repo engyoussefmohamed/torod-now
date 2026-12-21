@@ -523,6 +523,23 @@ public sealed class ServerTests(World w) : IClassFixture<World>, IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_carrier_is_seen_only_while_on_the_job()
+    {
+        var d = await w.DealAt("funded");
+        async Task<int> Share() => (int)(await w.Ok(d.Carrier, "POST", "/carrier/location", new { lat = 30.05, lng = 31.24 }))["active"]!;
+        async Task<System.Text.Json.Nodes.JsonNode?> Seen() => (await w.Ok(d.Buyer, "GET", $"/shipments/{d.Id}"))["carrierAt"];
+        Assert.Equal(0, await Share());
+        Assert.Null(await Seen());
+        await w.Ok(d.Carrier, "POST", $"/shipments/{d.Id}/head");
+        Assert.Equal(1, await Share());
+        Assert.Equal(30.05, (double)(await Seen())!["lat"]!);
+        await w.Fails("bad_input", d.Carrier, "POST", "/carrier/location", new { lat = 130, lng = 31 });
+        Assert.Equal(0, (int)(await w.Ok(d.Seller, "POST", "/carrier/location", new { lat = 1, lng = 1 }))["active"]!);
+        await w.Ok(d.Seller, "POST", $"/shipments/{d.Id}/cancel");
+        Assert.Equal(0, await Share());
+    }
+
+    [Fact]
     public async Task One_balance_cannot_pay_and_be_withdrawn_at_the_same_moment()
     {
         for (var round = 0; round < 5; round++)

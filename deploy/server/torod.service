@@ -1,0 +1,22 @@
+[Unit]
+Description=Torod Now server
+After=network-online.target mysql.service
+Wants=network-online.target
+
+[Service]
+User=torod
+WorkingDirectory=/opt/torod/current/api
+ExecStart=/opt/torod/current/api/Torod.Api
+EnvironmentFile=/etc/torod/torod.env
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/var/lib/torod
+
+[Install]
+WantedBy=multi-user.target

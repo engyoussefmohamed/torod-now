@@ -8,6 +8,10 @@
 	<string>عشان تختار صور الشحنة وأوراق التوثيق.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>عشان نحدد مكان الاستلام ونعرض الشحنات القريبة ومكان الناقل وقت التوصيل.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>CADisableMinimumFrameDurationOnPhone</key>

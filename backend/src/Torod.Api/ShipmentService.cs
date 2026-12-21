@@ -353,15 +353,15 @@ public sealed class ShipmentService(Db db, AppConfig config, ILogger<ShipmentSer
         await Tell(sql, s.Id, s.Everyone, "الشحنة اتسلمت والفلوس اتحولت.");
     }
 
-    public async Task Locate(User me, long id, double lat, double lng)
+    /// <summary>Where the carrier is, for everyone they are carrying for. Returns how many that is: at zero the app stops sharing.</summary>
+    public async Task<int> Locate(User me, double lat, double lng)
     {
         Check.Point(lat, lng);
-        var found = await db.Read(sql => sql.Run(
+        return await db.Read(sql => sql.Run(
             """
             UPDATE shipments SET carrier_lat = @lat, carrier_lng = @lng, carrier_seen_at = NOW(3)
-            WHERE id = @id AND carrier_id = @me AND status IN ('heading_to_pickup', 'in_transit', 'at_receiver', 'returning')
-            """, new { lat, lng, id, me = me.Id }));
-        if (found == 0) throw new AppError("not_found");
+            WHERE carrier_id = @me AND status IN ('heading_to_pickup', 'in_transit', 'at_receiver', 'returning')
+            """, new { lat, lng, me = me.Id }));
     }
 
     // ---- when it goes wrong ----

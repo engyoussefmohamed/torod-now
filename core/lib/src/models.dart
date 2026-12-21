@@ -71,6 +71,8 @@ enum ShipmentStatus {
 
   static ShipmentStatus of(String code) => values.firstWhere((s) => s.code == code);
 
+  /// The carrier is on the job: the others see where they are.
+  bool get isTracked => const {headingToPickup, inTransit, atReceiver, returning}.contains(this);
   bool get isFinished => const {delivered, returned, resolved, cancelled, expired}.contains(this);
 }
 
@@ -331,6 +333,7 @@ class Shipment extends ShipmentSummary {
           : (
               lat: ((j['carrierAt'] as Json)['lat'] as num).toDouble(),
               lng: ((j['carrierAt'] as Json)['lng'] as num).toDouble(),
+              at: _time((j['carrierAt'] as Json)['at'])!,
             ),
       reports = [for (final r in j['reports'] as List? ?? const []) Report.from(r as Json)],
       events = [for (final e in j['events'] as List? ?? const []) ShipmentEvent.from(e as Json)],
@@ -356,7 +359,7 @@ class Shipment extends ShipmentSummary {
   /// That time passed and they haven't set off: the buyer can cancel at no cost.
   final bool carrierIsLate;
   final String? pickupPhoto;
-  final ({double lat, double lng})? carrierAt;
+  final ({double lat, double lng, DateTime at})? carrierAt;
   final List<Report> reports;
   final List<ShipmentEvent> events;
 

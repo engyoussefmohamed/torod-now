@@ -26,6 +26,8 @@ public static class ShipmentEndpoints
         app.MapGet("", (User me, ShipmentService s) => s.List(me));
         app.MapGet("nearby", (User me, double lat, double lng, ShipmentService s, double km = 30) => s.Nearby(me, lat, lng, km));
 
+        root.MapPost("/carrier/location", async (User me, Point b, ShipmentService s) => new { active = await s.Locate(me, b.Lat, b.Lng) });
+
         var one = app.MapGroup("{id:long}");
         one.MapGet("", (User me, long id, ShipmentService s) => s.View(me, id));
         one.MapPost("answer", (User me, long id, Answer b, ShipmentService s) => s.Answer(me, id, b.Accept));
@@ -41,7 +43,6 @@ public static class ShipmentEndpoints
         one.MapPost("arrive", (User me, long id, ShipmentService s) => s.Arrive(me, id));
         one.MapPost("deliver", (User me, long id, WithCode b, ShipmentService s) => s.Deliver(me, id, b.Code));
         one.MapPost("returned", (User me, long id, WithCode b, ShipmentService s) => s.ConfirmReturn(me, id, b.Code));
-        one.MapPost("location", (User me, long id, Point b, ShipmentService s) => Done(s.Locate(me, id, b.Lat, b.Lng)));
         one.MapPost("cancel", (User me, long id, ShipmentService s, string? seen = null) => Done(s.Cancel(me, id, seen)));
         one.MapPost("refuse", (User me, long id, Refusal b, ShipmentService s) => s.Refuse(me, id, b.GoodsAreFine, b.Reason, b.Photos ?? []));
         one.MapPost("dispute", (User me, long id, Report b, ShipmentService s) => s.Dispute(me, id, b.Reason, b.Photos ?? []));

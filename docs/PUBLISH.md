@@ -14,34 +14,48 @@
 | رقم واتساب للدعم | الناس تلاقي حد يرد عليها | `App__SupportPhone` |
 | ملف اللوجو الأصلي | الحالي مؤقت | `core/lib/src/brand.dart` |
 
-## 2. السيرفر
-```
-dotnet publish backend/src/Torod.Api -c Release -o out
-```
-يشتغل ورا proxy عليه https (زي Caddy أو Nginx). الإعدادات من متغيرات البيئة، ومفيش سر يتكتب في ملف:
+## 2. السيرفر ولوحة الإدارة
+الملفات في `deploy/`، لسيرفر **Ubuntu 24.04 جديد وفاضي**. التركيب نفسه ماتجربش على سيرفر حقيقي، فجربه قبل يوم الإطلاق. النسخ الاحتياطي والاسترجاع متجربين على جهاز التطوير.
 
-```
-ASPNETCORE_URLS=http://127.0.0.1:3000
-ConnectionStrings__Db=Server=...;User ID=torod;Password=...;Database=torod;SslMode=VerifyFull
-App__Secret=<نص عشوائي 32 حرف أو أكتر، ومايتغيرش>
-App__UploadDir=/var/lib/torod/uploads
-App__WebOrigins__0=https://admin.example.com
-App__TrustProxy=true
-App__SupportPhone=01xxxxxxxxx
-```
-- مفاتيح الدفع والرسايل و`App__Live` و`App__PublicUrl`: في [PAYMENTS.md](PAYMENTS.md).
-- `SupportPhone`: رقم واتساب الدعم. لو فاضي، زرار "تواصل مع الدعم" مش هيظهر في التطبيق.
-- `TrustProxy` يتفعل بس لو السيرفر مش مفتوح للنت غير من الـ proxy.
-- يوزر MySQL مايبقاش root. أول تشغيل محتاج صلاحية إنشاء الجداول والـ triggers.
-- النسخ الاحتياطي يشمل القاعدة ومجلد الصور. جرب الاسترجاع قبل الإطلاق.
-- أول أدمن: `dotnet Torod.Api.dll make-admin <رقم الموبايل>`
+**قبل ما تبدأ:** وجّه دومينين (زي `api.example.com` و`admin.example.com`) على عنوان السيرفر.
 
-## 3. لوحة الإدارة
+**1. على جهازك**، ابني النسخة وارفعها:
 ```
-cd admin
-flutter build web --dart-define=API_URL=https://api.example.com
+powershell deploy/build.ps1 -Api https://api.example.com -Tiles "<رابط مزود الخرائط>"
+scp deploy/out/torod.tar.gz root@<السيرفر>:
 ```
-ارفع `admin/build/web` على دومينها.
+**2. على السيرفر**، مرة واحدة بس:
+```
+mkdir -p release && tar -xzf torod.tar.gz -C release && cd release
+bash files/install.sh api.example.com admin.example.com
+nano /etc/torod/torod.env
+bash files/update.sh
+```
+`install.sh` بيركب MySQL وCaddy (بيجيب https لوحده)، ويعمل الباسوردات والسر العشوائي، ويقفل البورتات. المفاتيح تتكتب في `/etc/torod/torod.env`، وشرحها في [PAYMENTS.md](PAYMENTS.md). **`App__Secret` مايتغيرش بعد التشغيل.**
+
+**3. أول أدمن:**
+```
+systemd-run --pipe --wait -p User=torod -p EnvironmentFile=/etc/torod/torod.env -p WorkingDirectory=/var/lib/torod \
+  /opt/torod/current/api/Torod.Api make-admin <رقم الموبايل>
+```
+**كل نسخة جديدة:** ابني وارفع وفك في مجلد جديد، وشغّل `bash files/update.sh`. بياخد نسخة احتياطية الأول، ولو النسخة الجديدة مابتردش بيرجّع القديمة.
+
+لو حاجة وقفت: `journalctl -u torod -n 50`.
+
+- `App__SupportPhone`: رقم واتساب الدعم. لو فاضي، زرار "تواصل مع الدعم" مش هيظهر.
+- `App__TrustProxy=true` صح طول ما السيرفر ورا Caddy بس، زي ما التركيب بيعمل.
+
+## 3. النسخ الاحتياطي
+- كل يوم 1:30 بالليل (UTC) في `/var/backups/torod`: القاعدة والصور، وبيفضل آخر 14.
+- **لازم نسخة بره السيرفر كمان**، عشان لو السيرفر نفسه ضاع. ركب `rclone`، واعمل مكان مشفر (`crypt`) لأن الصور فيها بطاقات، وحط `BACKUP_REMOTE=<المكان>:torod` في `/etc/torod/backup.env`.
+- اتأكد إنه شغال: `systemctl status torod-backup` و`ls /var/backups/torod`.
+- **بروفة استرجاع قبل الإطلاق، وكل شهر.** بتتحط في قاعدة لوحدها ومابتلمسش الحقيقية:
+```
+mysql -e "GRANT ALL ON torod_check.* TO 'torod'@'localhost'"
+bash /opt/torod/current/files/restore.sh /var/backups/torod/<المجلد> torod_check /tmp/torod-check
+mysql -e "DROP DATABASE torod_check"; rm -rf /tmp/torod-check
+```
+بتقول عدد المستخدمين والشحنات، وإن حسابات الفلوس مظبوطة، ومفيش صور ناقصة.
 
 ## 4. أندرويد
 مفتاح التوقيع بيتعمل مرة واحدة. **احفظ نسخة منه ومن الباسورد في مكان آمن.**
@@ -64,10 +78,11 @@ flutter build appbundle --dart-define=API_URL=https://api.example.com --dart-def
 
 - اسم التطبيق `com.torodnow.app` **مايتغيرش بعد أول نشر**.
 - زود رقم `version` في `app/pubspec.yaml` مع كل نسخة.
+- **تتبع الناقل في الخلفية:** Google Play هيطلب في صفحة App content توضيح لاستخدام `FOREGROUND_SERVICE_LOCATION`، وفيديو قصير. الوصف: "الناقل بيدوس (أنا في الطريق)، فمكانه يظهر للبايع والمشتري بإشعار ثابت، ويقف لوحده لما الشحنة تخلص". صوّر الخطوات دي.
 - المتجر هيطلب روابط `/privacy` و`/delete-account` على دومين السيرفر.
 
 ## 5. آيفون
-على جهاز Mac: اختار فريق التوقيع في Xcode، وبعدها `flutter build ipa` بنفس الإعدادات. النسخة دي لسه ماتجربتش.
+على جهاز Mac: اختار فريق التوقيع في Xcode، وبعدها `flutter build ipa` بنفس الإعدادات. النسخة دي لسه ماتجربتش، ومنها تتبع الناقل في الخلفية.
 
 ## 6. بعد التشغيل
 - راقب `/health`.

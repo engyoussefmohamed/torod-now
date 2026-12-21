@@ -9,8 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 /// Where the phone is, only if the user already allowed it. Never asks.
 Future<LatLng?> knownLocation() async {
   try {
-    final permission = await Geolocator.checkPermission();
-    if (permission != LocationPermission.always && permission != LocationPermission.whileInUse) return null;
+    if (!await locationAllowed()) return null;
     // Browsers have no last known position.
     final at =
         (kIsWeb ? null : await Geolocator.getLastKnownPosition()) ??
@@ -24,7 +23,13 @@ Future<LatLng?> knownLocation() async {
   }
 }
 
-Future<LatLng> currentLocation() async {
+Future<bool> locationAllowed() async => switch (await Geolocator.checkPermission()) {
+  LocationPermission.always || LocationPermission.whileInUse => true,
+  _ => false,
+};
+
+/// Asks if needed. Throws, with what to do, when there is no way to know the place.
+Future<void> allowLocation() async {
   if (!await Geolocator.isLocationServiceEnabled()) {
     throw const DeviceException('شغّل الـ GPS من إعدادات الموبايل، أو حدد المكان على الخريطة.');
   }
@@ -33,6 +38,18 @@ Future<LatLng> currentLocation() async {
   if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) {
     throw const DeviceException('مفيش إذن للمكان. حدد المكان على الخريطة بإيدك.');
   }
+}
+
+const _android = MethodChannel('torod/android');
+
+/// Newer Androids hide notifications until this is allowed. True when it was allowed just now.
+Future<bool> allowNotifications() async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
+  return await _android.invokeMethod<bool>('allowNotifications') ?? false;
+}
+
+Future<LatLng> currentLocation() async {
+  await allowLocation();
   try {
     final at = await Geolocator.getCurrentPosition(
       locationSettings: const LocationSettings(timeLimit: Duration(seconds: 15)),

@@ -317,6 +317,9 @@ try {
     }
 
     await carrier.tap('أنا في الطريق للاستلام');
+    await carrier.see('شايفين مكانك');
+    await buyer.see('مكان الناقل');
+    if (!fromWallet) { await carrier.shot('14-sharing'); await buyer.shot('14-tracked'); }
     await seller.tap('اعرض كود تسليم الناقل');
     const code = await seller.code();
     await seller.shot('14-pickup-code');
