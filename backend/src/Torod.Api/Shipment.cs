@@ -58,6 +58,8 @@ public sealed class Shipment
     public long? BuyerTotal { get; set; }
     public long? Commission { get; set; }
     public long? CancelFee { get; set; }
+    public long? ServiceFee { get; set; }
+    public string? PaidFrom { get; set; }
     public DateTime? PayBefore { get; set; }
     public DateTime? DeliverBefore { get; set; }
     public DateTime OpenBefore { get; set; }
@@ -81,7 +83,10 @@ public sealed class Shipment
     public long? Chooser => FeePayer == "seller" ? SellerId : BuyerId;
 
     public Terms Terms => new(GoodsPrice, Fee!.Value, BuyerTotal!.Value, Money.SellerShare(Fee.Value, FeePayer),
-        Commission!.Value, CancelFee!.Value);
+        Commission!.Value, CancelFee!.Value, ServiceFee ?? 0, PaidFrom == "wallet");
+
+    /// <summary>What a card is charged.</summary>
+    public long CardTotal => BuyerTotal!.Value + (ServiceFee ?? 0);
 
     public Parties Parties => new(Id, BuyerId!.Value, SellerId!.Value, CarrierId!.Value);
 

@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Torod.Api;
 
 public static class Admin
@@ -73,26 +75,41 @@ public static class Admin
             """)));
 
         // Totals to compare with the payment company's statement.
-        app.MapGet("accounts", (Db db) => db.Read(async sql =>
+        app.MapGet("accounts", async (Db db, PaymentService payments) =>
         {
-            var totals = (await sql.All<(string Account, long Total)>(
-                "SELECT account, CAST(SUM(amount) AS SIGNED) FROM ledger_entries GROUP BY account")).ToDictionary(r => r.Account, r => r.Total);
-            return new
+            var payoutBudget = await payments.Budget();
+            return await db.Read(async sql =>
             {
-                atProvider = -totals.GetValueOrDefault("provider"), held = totals.GetValueOrDefault("escrow"),
-                owedToUsers = totals.GetValueOrDefault("user"), revenue = totals.GetValueOrDefault("revenue"),
-                unfinishedTransfers = await sql.Rows(
-                    """
-                    SELECT id, kind, user_id AS userId, amount, status, error FROM transfers
-                    WHERE status <> 'done' ORDER BY created_at LIMIT 200
-                    """),
-                debts = await sql.Rows(
-                    """
-                    SELECT owner_id AS userId, CAST(SUM(amount) AS SIGNED) AS balance FROM ledger_entries
-                    WHERE account = 'user' GROUP BY owner_id HAVING balance < 0
-                    """),
-            };
-        })).WithMetadata(adminOnly);
+                var check = (await sql.Rows(
+                    "SELECT DATE_FORMAT(day, '%Y-%m-%d') AS day, checked, CAST(problems AS CHAR) AS problems FROM daily_checks ORDER BY day DESC LIMIT 1"))
+                    .FirstOrDefault();
+                if (check is not null) check["problems"] = JsonSerializer.Deserialize<string[]>((string)check["problems"]!);
+                var totals = (await sql.All<(string Account, long Total)>(
+                    "SELECT account, CAST(SUM(amount) AS SIGNED) FROM ledger_entries GROUP BY account")).ToDictionary(r => r.Account, r => r.Total);
+                return new
+                {
+                    payoutBudget, lastCheck = check,
+                    atProvider = -totals.GetValueOrDefault("provider"), held = totals.GetValueOrDefault("escrow"),
+                    owedToUsers = totals.GetValueOrDefault("user"), revenue = totals.GetValueOrDefault("revenue"),
+                    unfinishedTransfers = await sql.Rows(
+                        """
+                        SELECT id, kind, user_id AS userId, amount, method, tries, status, error FROM transfers
+                        WHERE status IN ('pending', 'processing') OR (status = 'failed' AND kind = 'refund') ORDER BY created_at LIMIT 200
+                        """),
+                    debts = await sql.Rows(
+                        """
+                        SELECT owner_id AS userId, CAST(SUM(amount) AS SIGNED) AS balance FROM ledger_entries
+                        WHERE account = 'user' GROUP BY owner_id HAVING balance < 0
+                        """),
+                };
+            });
+        }).WithMetadata(adminOnly);
+
+        app.MapPost("transfers/{id:guid}/retry", async (User me, Guid id, PaymentService payments) =>
+        {
+            await payments.RetryRefund(me, id);
+            return Results.NoContent();
+        }).WithMetadata(adminOnly);
 
         app.MapGet("settings", (Db db) => db.Read(async sql => (await Settings.Read(sql)).Values));
 

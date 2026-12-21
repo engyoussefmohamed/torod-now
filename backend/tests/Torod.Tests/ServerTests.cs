@@ -336,11 +336,13 @@ public sealed class ServerTests(World w) : IClassFixture<World>, IAsyncLifetime
     {
         var d = await w.DealAt("arrived");
         await w.Deliver(d);
+        var code = await w.WithdrawCode(d.Seller);
         Task<Reply> Take(Guid key, long amount) =>
-            w.Call(d.Seller, "POST", "/wallet/withdraw", new { key, amount, destination = "01012345678" });
+            w.Call(d.Seller, "POST", "/wallet/withdraw", new { key, amount, method = "vodafone", number = "01012345678", code });
         var key = Guid.NewGuid();
         Assert.Equal((int[])[200, 200, 200], await AtOnce(Enumerable.Range(0, 3).Select(_ => Take(key, 60_000))));
         Assert.Equal(40_000, await w.BalanceOf(d.Seller));
+        code = await w.WithdrawCode(d.Seller);
         Assert.Equal((int[])[200, 409], await AtOnce(Enumerable.Range(0, 2).Select(_ => Take(Guid.NewGuid(), 40_000))));
         Assert.Equal(0, await w.BalanceOf(d.Seller));
     }
@@ -353,7 +355,7 @@ public sealed class ServerTests(World w) : IClassFixture<World>, IAsyncLifetime
         var d = await w.DealAt("arrived");
         await w.Deliver(d);
         var key = Guid.NewGuid();
-        await w.Ok(d.Seller, "POST", "/wallet/withdraw", new { key, amount = 50_000, destination = "01012345678" });
+        await w.Withdraw(d.Seller, 50_000, key);
 
         w.Provider.NextTransfer = () => throw new TimeoutException();
         await w.Payments.SendTransfers();
@@ -366,11 +368,235 @@ public sealed class ServerTests(World w) : IClassFixture<World>, IAsyncLifetime
         Assert.Equal(50_000, w.Provider.Sent[key.ToString()]);
 
         var refused = Guid.NewGuid();
-        await w.Ok(d.Seller, "POST", "/wallet/withdraw", new { key = refused, amount = 50_000, destination = "01012345678" });
+        await w.Withdraw(d.Seller, 50_000, refused);
         w.Provider.NextTransfer = () => new TransferResult("wrong wallet");
         await w.Payments.SendTransfers();
         Assert.Equal("failed", await Row(refused));
         Assert.Equal(50_000, await w.BalanceOf(d.Seller));
+    }
+
+    [Theory]
+    [InlineData("delivered", false, 0, 100_000, 9_000, 3_500, 0), InlineData("delivered", true, 0, 100_000, 9_000, 1_000, 0)]
+    [InlineData("buyer early", false, 110_000, 0, 0, 2_500, 0), InlineData("buyer early", true, 0, 0, 0, 0, 110_000)]
+    [InlineData("buyer late", false, 107_500, 0, 2_500, 2_500, 0), InlineData("buyer late", true, 0, 0, 2_500, 0, 107_500)]
+    [InlineData("seller late", false, 112_500, -2_500, 2_500, 0, 0), InlineData("seller late", true, 0, -2_500, 2_500, 0, 110_000)]
+    [InlineData("carrier late", false, 112_500, 0, 0, 0, 0), InlineData("carrier late", true, 0, 0, 0, 0, 110_000)]
+    [InlineData("sound goods refused", false, 100_000, 0, 9_000, 3_500, 0), InlineData("sound goods refused", true, 0, 0, 9_000, 1_000, 100_000)]
+    [InlineData("wrong goods", false, 112_500, -10_000, 9_000, 1_000, 0), InlineData("wrong goods", true, 0, -10_000, 9_000, 1_000, 110_000)]
+    public async Task The_service_fee_and_refunds_follow_who_is_at_fault_and_where_the_money_came_from(
+        string how, bool fromWallet, long refund, long seller, long carrier, long platform, long buyer)
+    {
+        await w.Sql("REPLACE INTO settings (name, value) VALUES ('service_fee_bps', 200), ('service_fee_fixed', 300)");
+        try
+        {
+            var stage = how switch { "buyer early" => "funded", "buyer late" or "seller late" or "carrier late" => "heading", _ => "arrived" };
+            var d = await w.DealAt(stage, fromWallet: fromWallet);
+            Assert.Equal(fromWallet ? 110_000 : 112_500, d.Amount);
+            Task Cancel(Person who) => w.Ok(who, "POST", $"/shipments/{d.Id}/cancel");
+            async Task Return() => await w.Ok(d.Carrier, "POST", $"/shipments/{d.Id}/returned", new { code = await w.Code(d.Seller, d) });
+            switch (how)
+            {
+                case "delivered": await w.Deliver(d); break;
+                case "seller late": await Cancel(d.Seller); break;
+                case "carrier late": await Cancel(d.Carrier); break;
+                case "sound goods refused":
+                    await w.Ok(d.Buyer, "POST", $"/shipments/{d.Id}/refuse", new { goodsAreFine = true, reason = "غيرت رأيي" });
+                    await Return();
+                    break;
+                case "wrong goods":
+                    await w.Ok(d.Buyer, "POST", $"/shipments/{d.Id}/refuse", new { goodsAreFine = false, reason = "البضاعة مكسورة" });
+                    await w.Ok(w.Staff, "POST", $"/admin/shipments/{d.Id}/resolve", new { outcome = "return_seller_fault", note = "الصور واضحة" });
+                    await Return();
+                    break;
+                default: await Cancel(d.Buyer); break;
+            }
+            Assert.Equal(new Ending(refund, seller, carrier, platform, 0), await w.EndingOf(d));
+            Assert.Equal(buyer, await w.BalanceOf(d.Buyer));
+        }
+        finally
+        {
+            await w.Sql("DELETE FROM settings WHERE name LIKE 'service_fee%'");
+        }
+    }
+
+    [Fact]
+    public async Task One_balance_cannot_pay_and_be_withdrawn_at_the_same_moment()
+    {
+        for (var round = 0; round < 5; round++)
+        {
+            var d = await w.ChosenDeal();
+            await w.Fails("low_balance", d.Buyer, "POST", $"/shipments/{d.Id}/pay-from-wallet");
+            await w.Earned(d.Buyer, 110_000);
+            await w.Fails("not_found", d.Seller, "POST", $"/shipments/{d.Id}/pay-from-wallet");
+            var code = await w.WithdrawCode(d.Buyer);
+            var replies = await AtOnce([
+                w.Call(d.Buyer, "POST", $"/shipments/{d.Id}/pay-from-wallet"),
+                w.Call(d.Buyer, "POST", $"/shipments/{d.Id}/pay-from-wallet"),
+                w.Call(d.Buyer, "POST", "/wallet/withdraw",
+                    new { key = Guid.NewGuid(), amount = 110_000, method = "orange", number = "01212345678", code }),
+            ]);
+            Assert.Equal([200, 409, 409], replies);
+            Assert.Equal(0, await w.BalanceOf(d.Buyer));
+        }
+    }
+
+    [Fact]
+    public async Task A_card_payment_after_paying_from_the_wallet_is_returned_to_the_card()
+    {
+        var (d, paymentId, amount) = await Unpaid();
+        await w.Earned(d.Buyer, 110_000);
+        await w.Ok(d.Buyer, "POST", $"/shipments/{d.Id}/pay-from-wallet");
+        Assert.Equal(204, await w.Webhook(new { paymentId, amount, ok = true, @ref = "second" }));
+        Assert.Equal(new Ending(110_000, 0, 0, 0, 110_000), await w.EndingOf(d));
+    }
+
+    [Fact]
+    public async Task A_payment_whose_news_got_lost_is_found()
+    {
+        var (d, paymentId, amount) = await Unpaid();
+        w.Provider.Unheard[$"fake-{paymentId}"] = new PaymentNews(null, amount, true, "r", $"fake-{paymentId}");
+        await w.Sql("UPDATE payments SET checked_at = NOW(3) WHERE id <> @paymentId", new { paymentId });
+        await w.Payments.FindLostPayments();
+        Assert.Equal("funded", await w.StatusOf(d));
+    }
+
+    [Fact]
+    public async Task Pressing_pay_many_times_shows_one_page_and_an_old_page_is_replaced()
+    {
+        var d = await w.ChosenDeal();
+        var pages = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => w.Ok(d.Buyer, "POST", $"/shipments/{d.Id}/pay")));
+        var url = Assert.Single(pages.Select(p => (string)p["url"]!).Distinct());
+        await w.Sql("UPDATE payments SET created_at = NOW(3) - INTERVAL 16 MINUTE WHERE shipment_id = @Id", new { d.Id });
+        Assert.NotEqual(url, (string)(await w.Ok(d.Buyer, "POST", $"/shipments/{d.Id}/pay"))["url"]!);
+    }
+
+    [Fact]
+    public async Task Withdrawing_needs_a_fresh_code_and_a_sound_destination()
+    {
+        var p = await w.Person();
+        await w.Earned(p, 50_000);
+        Task Refused(string error, object body) => w.Fails(error, p, "POST", "/wallet/withdraw", body);
+        object To(string method, string number, string code, string? holder = null, string? bank = null, long amount = 20_000) =>
+            new { key = Guid.NewGuid(), amount, method, number, code, holder, bank };
+        await Refused("wrong_code", To("vodafone", "01012345678", "123456"));
+        var code = await w.WithdrawCode(p);
+        await w.Fails("too_soon", p, "POST", "/wallet/code");
+        await Refused("bad_input", To("cash", "01012345678", code));
+        await Refused("bad_input", To("vodafone", "0101234", code));
+        const string iban = "EG380019000500000000263180002";
+        await Refused("bad_input", To("instant_bank", "EG380019000500000000263180003", code, "منى أحمد", "NBE"));
+        await Refused("bad_input", To("instant_bank", iban, code, null, "NBE"));
+        await Refused("bad_input", To("instant_bank", iban, code, "منى أحمد", "XXX"));
+        await Refused("bad_input", To("instant_bank", iban, code, "منى أحمد", "NBE", 11_199));
+        await w.Ok(p, "POST", "/wallet/withdraw", To("instant_bank", "eg38 0019 0005 0000 0000 2631 80002", code, "منى أحمد", "NBE"));
+        await Refused("wrong_code", To("vodafone", "01012345678", code)); // each code works once
+        code = await w.WithdrawCode(p);
+        var wrong = code == "000000" ? "000001" : "000000";
+        for (var i = 0; i < 5; i++) await Refused("wrong_code", To("vodafone", "01012345678", wrong));
+        await Refused("code_locked", To("vodafone", "01012345678", code));
+        Assert.Equal(30_000, await w.BalanceOf(p));
+    }
+
+    [Fact]
+    public async Task A_bank_transfer_waits_and_a_late_refusal_returns_the_money()
+    {
+        await w.Payments.SendTransfers();
+        var p = await w.Person();
+        await w.Earned(p, 50_000);
+        var id = Guid.NewGuid();
+        await w.Withdraw(p, 50_000, id);
+        Task<string?> Status() => w.Value<string>("SELECT status FROM transfers WHERE id = @id", new { id = id.ToString() });
+        w.Provider.NextTransfer = () => new TransferResult(Waiting: "the bank is working on it");
+        await w.Payments.SendTransfers();
+        Assert.Equal(("processing", 0), (await Status(), await w.BalanceOf(p)));
+        await w.Sql("UPDATE transfers SET claimed_at = NOW(3) - INTERVAL 6 MINUTE WHERE id = @id", new { id = id.ToString() });
+        w.Provider.NextTransfer = () => new TransferResult(Error: "closed account");
+        await w.Payments.SendTransfers();
+        Assert.Equal(("failed", 50_000), (await Status(), await w.BalanceOf(p)));
+    }
+
+    [Fact]
+    public async Task Staff_can_send_a_refused_refund_again()
+    {
+        await w.Payments.SendTransfers();
+        var d = await w.DealAt("funded");
+        await w.Ok(d.Buyer, "POST", $"/shipments/{d.Id}/cancel");
+        w.Provider.NextTransfer = () => new TransferResult(Error: "no balance");
+        await w.Payments.SendTransfers();
+        var id = await w.Value<string>("SELECT id FROM transfers WHERE user_id = @Id AND status = 'failed'", new { d.Buyer.Id });
+        var admin = await w.WithRole("admin");
+        await w.Fails("forbidden", w.Staff, "POST", $"/admin/transfers/{id}/retry");
+        await w.Ok(admin, "POST", $"/admin/transfers/{id}/retry");
+        await w.Fails("not_found", admin, "POST", $"/admin/transfers/{id}/retry");
+        await w.Payments.SendTransfers();
+        Assert.Equal(110_000, w.Provider.Sent[id!]);
+    }
+
+    [Fact]
+    public async Task The_emergency_stops_hold_payments_and_withdrawals_but_not_refunds()
+    {
+        await w.Payments.SendTransfers();
+        var cancelled = await w.DealAt("funded");
+        await w.Ok(cancelled.Buyer, "POST", $"/shipments/{cancelled.Id}/cancel");
+        var d = await w.ChosenDeal();
+        await w.Earned(d.Buyer, 200_000);
+        var waiting = Guid.NewGuid();
+        await w.Withdraw(d.Buyer, 20_000, waiting);
+        await w.Sql("REPLACE INTO settings (name, value) VALUES ('payments_on', 0), ('withdrawals_on', 0)");
+        try
+        {
+            await w.Fails("paused", d.Buyer, "POST", $"/shipments/{d.Id}/pay");
+            await w.Fails("paused", d.Buyer, "POST", $"/shipments/{d.Id}/pay-from-wallet");
+            await w.Fails("paused", d.Buyer, "POST", "/wallet/withdraw",
+                new { key = Guid.NewGuid(), amount = 20_000, method = "vodafone", number = "01012345678", code = "123456" });
+            await w.Payments.SendTransfers();
+            Assert.False(w.Provider.Sent.ContainsKey(waiting.ToString()));
+            Assert.Equal("done", await w.Value<string>("SELECT status FROM transfers WHERE user_id = @Id", new { cancelled.Buyer.Id }));
+        }
+        finally
+        {
+            await w.Sql("DELETE FROM settings WHERE name IN ('payments_on', 'withdrawals_on')");
+        }
+        await w.Payments.SendTransfers();
+        Assert.True(w.Provider.Sent.ContainsKey(waiting.ToString()));
+    }
+
+    [Fact]
+    public async Task The_daily_check_reports_what_the_company_does_not_know()
+    {
+        var d = await w.DealAt("funded"); // the pretend company keeps no records, so this one is missing there
+        var paymentId = await w.Value<string>("SELECT payment_id FROM shipments WHERE id = @Id", new { d.Id });
+        var problems = await w.Payments.CheckDay(DateTime.UtcNow.Date);
+        Assert.Contains(problems, p => p.Contains(paymentId!));
+        var a = await w.Ok(await w.WithRole("admin"), "GET", "/admin/accounts");
+        Assert.Equal(problems.Count, a["lastCheck"]!["problems"]!.AsArray().Count);
+    }
+
+    [Fact]
+    public async Task One_number_gets_a_limited_number_of_codes_a_day()
+    {
+        var phone = w.NewPhone("011");
+        for (var i = 0; i < 15; i++)
+        {
+            await w.Ok(null, "POST", "/auth/start", new { phone });
+            await w.Sql("DELETE FROM otps WHERE phone = @phone", new { phone = "+2" + phone });
+        }
+        await w.Fails("too_many", null, "POST", "/auth/start", new { phone });
+    }
+
+    [Fact]
+    public async Task During_the_trial_only_listed_numbers_get_in()
+    {
+        var phone = w.NewPhone("011");
+        await using var trial = w.WithWebHostBuilder(b => b.UseSetting("App:AllowedPhones:0", phone));
+        using var http = trial.CreateClient();
+        async Task<int> Start(string who)
+        {
+            using var body = new StringContent($$"""{"phone":"{{who}}"}""", Encoding.UTF8, "application/json");
+            using var response = await http.PostAsync("/auth/start", body, TestContext.Current.CancellationToken);
+            return (int)response.StatusCode;
+        }
+        Assert.Equal((200, 403), (await Start(phone), await Start(w.NewPhone("011"))));
     }
 
     // ---- accounts and settings ----
@@ -477,7 +703,7 @@ public sealed class ServerTests(World w) : IClassFixture<World>, IAsyncLifetime
         await w.Fails("account_in_use", d.Carrier, "DELETE", "/me");
         await w.Deliver(d);
         await w.Fails("account_in_use", d.Carrier, "DELETE", "/me"); // still has money
-        await w.Ok(d.Carrier, "POST", "/wallet/withdraw", new { key = Guid.NewGuid(), amount = 9_000, destination = "01012345678" });
+        await w.Withdraw(d.Carrier, 9_000);
         await w.Fails("account_in_use", d.Carrier, "DELETE", "/me"); // the transfer is not done yet
         await w.Payments.SendTransfers();
         var paper = await w.Value<string>("SELECT id_front_file FROM carrier_profiles WHERE user_id = @Id", new { d.Carrier.Id });
@@ -495,7 +721,7 @@ public sealed class ServerTests(World w) : IClassFixture<World>, IAsyncLifetime
         var p = await w.Person();
         await w.Ok(p, "POST", "/auth/logout");
         await w.Fails("login_required", p, "GET", "/me");
-        foreach (var page in new[] { "/privacy", "/terms", "/delete-account" })
+        foreach (var page in new[] { "/privacy", "/terms", "/delete-account", "/paid" })
         {
             using var response = await w.Send(null, "GET", page);
             Assert.Equal(200, (int)response.StatusCode);

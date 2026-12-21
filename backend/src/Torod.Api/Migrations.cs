@@ -1,0 +1,59 @@
+namespace Torod.Api;
+
+public static class Migrations
+{
+    /// <summary>
+    /// Changes made after schema.sql, in order. Never edit or reorder one that has run: add another.
+    /// One statement each, because MySQL can't roll back half of a table change.
+    /// </summary>
+    public static readonly string[] All =
+    [
+        """
+        ALTER TABLE payments
+          ADD source ENUM('card','wallet') NOT NULL DEFAULT 'card',
+          ADD order_ref VARCHAR(60) NULL COMMENT 'the payment company''s order',
+          ADD url VARCHAR(1000) NULL,
+          ADD checked_at DATETIME(3) NULL,
+          ADD UNIQUE KEY (order_ref)
+        """,
+        """
+        ALTER TABLE shipments
+          ADD service_fee BIGINT NULL COMMENT 'on top of buyer_total',
+          ADD paid_from ENUM('card','wallet') NULL
+        """,
+        """
+        ALTER TABLE transfers
+          ADD method VARCHAR(20) NULL,
+          ADD holder VARCHAR(120) NULL,
+          ADD bank VARCHAR(20) NULL,
+          ADD tries INT NOT NULL DEFAULT 0
+        """,
+        """
+        CREATE TABLE otp_sends (
+          phone VARCHAR(20) NOT NULL,
+          day DATE NOT NULL,
+          sent INT NOT NULL,
+          PRIMARY KEY (phone, day)
+        )
+        """,
+        """
+        CREATE TABLE daily_checks (
+          day DATE PRIMARY KEY,
+          checked INT NOT NULL,
+          problems JSON NOT NULL,
+          created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+        )
+        """,
+    ];
+
+    public static async Task Run(Sql sql)
+    {
+        await sql.Run("CREATE TABLE IF NOT EXISTS migrations (id INT PRIMARY KEY, ran_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3))");
+        var done = await sql.Value<int>("SELECT COUNT(*) FROM migrations");
+        for (var i = done; i < All.Length; i++)
+        {
+            await sql.Run(All[i]);
+            await sql.Run("INSERT INTO migrations (id) VALUES (@id)", new { id = i + 1 });
+        }
+    }
+}

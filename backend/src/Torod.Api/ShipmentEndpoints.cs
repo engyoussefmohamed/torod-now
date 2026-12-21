@@ -45,5 +45,6 @@ public static class ShipmentEndpoints
         one.MapPost("dispute", (User me, long id, Report b, ShipmentService s) => s.Dispute(me, id, b.Reason));
         one.MapPost("ratings", (User me, long id, Rating b, ShipmentService s) => Done(s.Rate(me, id, b.To, b.Stars, b.Comment)));
         one.MapPost("pay", (User me, long id, PaymentService p) => p.Pay(me, id));
+        one.MapPost("pay-from-wallet", (User me, long id, PaymentService p) => p.PayFromWallet(me, id));
     }
 }

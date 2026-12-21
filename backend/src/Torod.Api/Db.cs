@@ -68,18 +68,29 @@ public sealed partial class Db : IAsyncDisposable
         var schema = await file.ReadToEndAsync();
         await Read(async sql =>
         {
-            await sql.Run(schema);
-            var existing = (await sql.Rows("SHOW TRIGGERS")).Select(t => (string)t["Trigger"]!).ToHashSet();
-            // The ledger only grows: the database itself refuses edits and deletes.
-            foreach (var table in new[] { "ledger_txns", "ledger_entries" })
-            foreach (var verb in new[] { "UPDATE", "DELETE" })
+            // Two servers starting together must not both change the tables.
+            if (await sql.Value<int>("SELECT GET_LOCK(CONCAT(DATABASE(), '.tables'), 60)") != 1)
+                throw new InvalidOperationException("another server is still changing the tables");
+            try
             {
-                var trigger = $"{table}_no_{verb.ToLowerInvariant()}";
-                if (existing.Contains(trigger)) continue;
-                await sql.Run($"""
-                    CREATE TRIGGER {trigger} BEFORE {verb} ON {table}
-                    FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ledger is append-only'
-                    """);
+                await sql.Run(schema);
+                await Migrations.Run(sql);
+                var existing = (await sql.Rows("SHOW TRIGGERS")).Select(t => (string)t["Trigger"]!).ToHashSet();
+                // The ledger only grows: the database itself refuses edits and deletes.
+                foreach (var table in new[] { "ledger_txns", "ledger_entries" })
+                foreach (var verb in new[] { "UPDATE", "DELETE" })
+                {
+                    var trigger = $"{table}_no_{verb.ToLowerInvariant()}";
+                    if (existing.Contains(trigger)) continue;
+                    await sql.Run($"""
+                        CREATE TRIGGER {trigger} BEFORE {verb} ON {table}
+                        FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'ledger is append-only'
+                        """);
+                }
+            }
+            finally
+            {
+                await sql.Run("DO RELEASE_LOCK(CONCAT(DATABASE(), '.tables'))");
             }
             return true;
         });

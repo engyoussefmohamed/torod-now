@@ -1,7 +1,7 @@
 # Builds what the screen test needs, apart from the copies start.cmd uses.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
-dotnet build "$root\backend\src\Torod.Api" -v q --nologo
+dotnet publish "$root\backend\src\Torod.Api" -c Release -o "$PSScriptRoot\build\server" -v q --nologo
 if ($LASTEXITCODE -ne 0) { throw 'the server did not build' }
 foreach ($name in 'app', 'admin') {
     Push-Location "$root\$name"

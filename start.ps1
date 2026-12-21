@@ -6,8 +6,11 @@ Set-Location $PSScriptRoot
 if ($LASTEXITCODE -ne 0) { throw 'the database did not start' }
 
 foreach ($name in 'app', 'admin') {
-    if (Test-Path "$name\build\web\index.html") { continue }
-    "building $name, the first time takes a few minutes..."
+    $built = Get-Item "$name\build\web\index.html" -ErrorAction SilentlyContinue
+    $changed = Get-ChildItem "$name\lib", "$name\web", "$name\pubspec.yaml", 'core\lib', 'core\pubspec.yaml' -Recurse -File |
+        Sort-Object LastWriteTime | Select-Object -Last 1
+    if ($built -and $built.LastWriteTime -gt $changed.LastWriteTime) { continue }
+    "building $name, this takes a minute or two..."
     Push-Location $name
     flutter build web --no-web-resources-cdn
     $failed = $LASTEXITCODE -ne 0

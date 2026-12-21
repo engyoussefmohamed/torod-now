@@ -22,8 +22,11 @@ if (args is ["make-admin", var number])
 builder.WebHost.ConfigureKestrel(k => k.Limits.MaxRequestBodySize = 10 * 1024 * 1024);
 builder.Services.AddSingleton(config);
 builder.Services.AddSingleton(_ => db); // through a factory, so it is closed with the app
-builder.Services.AddSingleton<IOtpSender, DevOtpSender>();
-builder.Services.AddSingleton<IPaymentProvider, FakePaymentProvider>();
+if (config.FakeSms) builder.Services.AddSingleton<IOtpSender, DevOtpSender>();
+else builder.Services.AddSingleton<IOtpSender>(_ => new SmsMisrSender(config));
+if (config.FakePayments) builder.Services.AddSingleton<IPaymentProvider, FakePaymentProvider>();
+else builder.Services.AddSingleton<IPaymentProvider>(_ => new PaymobProvider(config));
+builder.Services.AddSingleton<Otp>();
 builder.Services.AddSingleton<ShipmentService>();
 builder.Services.AddSingleton<PaymentService>();
 if (config.Workers) builder.Services.AddHostedService<Workers>();
@@ -74,11 +77,14 @@ Admin.Map(app);
 await app.RunAsync();
 
 /// <summary>Deadlines and money transfers, in the background.</summary>
-internal sealed class Workers(ShipmentService shipments, PaymentService payments, ILogger<Workers> log) : BackgroundService
+internal sealed class Workers(ShipmentService shipments, PaymentService payments, AppConfig config, ILogger<Workers> log) : BackgroundService
 {
     protected override Task ExecuteAsync(CancellationToken stop) => Task.WhenAll(
         Every(TimeSpan.FromSeconds(15), shipments.Sweep, stop),
-        Every(TimeSpan.FromSeconds(5), payments.SendTransfers, stop));
+        Every(TimeSpan.FromSeconds(5), payments.SendTransfers, stop),
+        Every(TimeSpan.FromSeconds(10), payments.FindLostPayments, stop),
+        // Pretend payments have no one to compare with.
+        config.FakePayments ? Task.CompletedTask : Every(TimeSpan.FromHours(1), payments.CheckYesterday, stop));
 
     private async Task Every(TimeSpan time, Func<Task> job, CancellationToken stop)
     {

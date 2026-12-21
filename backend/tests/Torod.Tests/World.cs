@@ -176,12 +176,22 @@ public sealed class World : WebApplicationFactory<Program>, IAsyncLifetime
         (long)(await Ok(who, "GET", $"/shipments/{id}/offers"))[0]!["id"]!;
 
     /// <summary>A deal paid for and moved on to "funded", "heading", "transit" or "arrived".</summary>
-    public async Task<Deal> DealAt(string stage, string payer = "buyer")
+    public async Task<Deal> DealAt(string stage, string payer = "buyer", bool fromWallet = false)
     {
         var d = await ChosenDeal(payer);
-        var due = await Ok(d.Buyer, "POST", $"/shipments/{d.Id}/pay");
-        await Ok(d.Buyer, "POST", (string)due["url"]!);
-        d = d with { Amount = (long)due["amount"]! };
+        if (fromWallet)
+        {
+            var due = (long)(await Ok(d.Buyer, "GET", $"/shipments/{d.Id}"))["money"]!["buyerTotal"]!;
+            await Earned(d.Buyer, due);
+            await Ok(d.Buyer, "POST", $"/shipments/{d.Id}/pay-from-wallet");
+            d = d with { Amount = due };
+        }
+        else
+        {
+            var due = await Ok(d.Buyer, "POST", $"/shipments/{d.Id}/pay");
+            await Ok(d.Buyer, "POST", (string)due["url"]!);
+            d = d with { Amount = (long)due["amount"]! };
+        }
         if (stage == "funded") return d;
         await Ok(d.Carrier, "POST", $"/shipments/{d.Id}/head");
         if (stage == "heading") return d;
@@ -197,6 +207,19 @@ public sealed class World : WebApplicationFactory<Program>, IAsyncLifetime
 
     public async Task<string> StatusOf(Deal d) => (string)(await Ok(d.Seller, "GET", $"/shipments/{d.Id}"))["status"]!;
     public async Task<long> BalanceOf(Person p) => (long)(await Ok(p, "GET", "/wallet"))["balance"]!;
+
+    /// <summary>Puts money in someone's wallet, as if from an earlier deal.</summary>
+    public Task Earned(Person p, long amount) => Db.Tx(sql => Ledger.Write(sql, $"test:{Guid.NewGuid()}", null,
+        [new Post("provider", null, -amount), new Post("user", p.Id, amount)]));
+
+    public async Task<string> WithdrawCode(Person p)
+    {
+        await Sql("DELETE FROM otps WHERE phone = CONCAT('w', @phone)", new { phone = "+2" + p.Phone });
+        return (string)(await Ok(p, "POST", "/wallet/code"))["devCode"]!;
+    }
+
+    public async Task Withdraw(Person p, long amount, Guid? key = null) => await Ok(p, "POST", "/wallet/withdraw",
+        new { key = key ?? Guid.NewGuid(), amount, method = "vodafone", number = "01012345678", code = await WithdrawCode(p) });
 
     /// <summary>Where every piastre of one deal ended up.</summary>
     public async Task<Ending> EndingOf(Deal d) => new(

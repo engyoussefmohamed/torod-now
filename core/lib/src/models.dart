@@ -103,6 +103,58 @@ enum GoodsCategory {
   final String label;
 }
 
+/// How a withdrawal is received.
+enum PayoutMethod {
+  vodafone('vodafone', 'فودافون كاش'),
+  etisalat('etisalat', 'اتصالات كاش'),
+  orange('orange', 'أورنج كاش'),
+  bankWallet('bank_wallet', 'محفظة بنك'),
+  bank('instant_bank', 'حساب بنكي');
+
+  const PayoutMethod(this.code, this.label);
+  final String code;
+  final String label;
+
+  bool get isBank => this == bank;
+  bool get needsHolder => this == bank || this == bankWallet;
+}
+
+/// Paymob's codes for the banks it can send to.
+const banks = {
+  'NBE': 'البنك الأهلي المصري',
+  'MISR': 'بنك مصر',
+  'CIB': 'البنك التجاري الدولي CIB',
+  'QNB': 'بنك قطر الوطني QNB',
+  'BDC': 'بنك القاهرة',
+  'BOA': 'بنك الإسكندرية',
+  'POST': 'البريد المصري',
+  'AAIB': 'البنك العربي الأفريقي',
+  'ADIB': 'مصرف أبوظبي الإسلامي',
+  'ADCB': 'بنك أبوظبي التجاري',
+  'FAB': 'بنك أبوظبي الأول',
+  'FAIB': 'بنك فيصل الإسلامي',
+  'ABRK': 'بنك البركة',
+  'ARAB': 'البنك العربي',
+  'ABE': 'البنك الزراعي المصري',
+  'ABK': 'البنك الأهلي الكويتي',
+  'NBK': 'بنك الكويت الوطني',
+  'CAE': 'كريدي أجريكول',
+  'HSBC': 'HSBC',
+  'ENBD': 'الإمارات دبي الوطني',
+  'MASH': 'بنك المشرق',
+  'EGB': 'البنك المصري الخليجي',
+  'EBE': 'البنك المصري لتنمية الصادرات',
+  'EALB': 'البنك العقاري المصري العربي',
+  'HDB': 'بنك التعمير والإسكان',
+  'IDBD': 'بنك التنمية الصناعية',
+  'SCB': 'بنك قناة السويس',
+  'SAIB': 'بنك saib',
+  'UB': 'المصرف المتحد',
+  'MIDBANK': 'ميد بنك',
+  'NSB': 'بنك ناصر الاجتماعي',
+  'CITIBANK': 'سيتي بنك',
+};
+
 enum Role { buyer, seller, carrier }
 
 T _pick<T extends Enum>(List<T> values, Object? name) => values.firstWhere((v) => v.name == name);
@@ -204,7 +256,9 @@ class DealMoney {
       sellerGets = Money(j['sellerGets'] as int),
       carrierGets = Money(j['carrierGets'] as int),
       commission = Money(j['commission'] as int),
-      cancelFee = Money(j['cancelFee'] as int);
+      cancelFee = Money(j['cancelFee'] as int),
+      serviceFee = Money(j['serviceFee'] as int),
+      paidFromWallet = j['paidFrom'] == 'wallet';
 
   final Money fee;
   final Money buyerTotal;
@@ -212,6 +266,12 @@ class DealMoney {
   final Money carrierGets;
   final Money commission;
   final Money cancelFee;
+
+  /// What paying online adds. The buyer's own balance pays without it.
+  final Money serviceFee;
+  final bool paidFromWallet;
+
+  Money get cardTotal => Money(buyerTotal.piastres + serviceFee.piastres);
 }
 
 @immutable
@@ -264,6 +324,14 @@ class Shipment extends ShipmentSummary {
   final String? pickupPhoto;
   final ({double lat, double lng})? carrierAt;
   final List<ShipmentEvent> events;
+
+  /// Paid, and still on the way.
+  bool get payIsHeld => const {
+    ShipmentStatus.funded,
+    ShipmentStatus.headingToPickup,
+    ShipmentStatus.inTransit,
+    ShipmentStatus.atReceiver,
+  }.contains(status);
 
   bool get iAmBuyer => myRoles.contains(Role.buyer);
   bool get iAmSeller => myRoles.contains(Role.seller);
@@ -351,6 +419,7 @@ class WalletLine {
 
   String get label => switch (ref.split(':')) {
     ['shipment', ...] => 'شحنة رقم $shipmentId',
+    ['payment', ...] => 'دفعت شحنة رقم $shipmentId',
     ['transfer', _, 'back'] => 'سحب مانجحش ورجع',
     _ => 'سحب من الرصيد',
   };
@@ -360,23 +429,32 @@ class WalletLine {
 class TransferLine {
   TransferLine.from(Json j)
     : isRefund = j['kind'] == 'refund',
+      method = PayoutMethod.values.where((m) => m.code == j['method']).firstOrNull,
       amount = Money(j['amount'] as int),
       status = j['status'] as String,
       at = _time(j['at'])!;
 
   final bool isRefund;
+  final PayoutMethod? method;
   final Money amount;
   final String status;
   final DateTime at;
 
+  String get label => isRefund
+      ? 'فلوس راجعة لنفس وسيلة الدفع'
+      : method == null
+      ? 'سحب'
+      : 'سحب على ${method!.label}';
+
+  // Staff deal with a refund that didn't go through; the user has nothing to do.
   String get statusLabel => switch (status) {
-    'done' => 'اتحول',
-    'failed' => 'مانجحش',
-    _ => 'بيتحول',
+    'done' => 'وصل',
+    'failed' => isRefund ? 'بنراجعه' : 'اترفض ورجع لرصيدك',
+    _ => 'في الطريق',
   };
   Tone get tone => switch (status) {
     'done' => Tone.good,
-    'failed' => Tone.bad,
+    'failed' => isRefund ? Tone.held : Tone.bad,
     _ => Tone.held,
   };
 }
@@ -385,10 +463,14 @@ class TransferLine {
 class Wallet {
   Wallet.from(Json j)
     : balance = Money(j['balance'] as int),
+      held = Money(j['held'] as int),
       history = [for (final l in j['history'] as List) WalletLine.from(l as Json)],
       transfers = [for (final t in j['transfers'] as List) TransferLine.from(t as Json)];
 
   final Money balance;
+
+  /// My share of shipments that aren't finished yet.
+  final Money held;
   final List<WalletLine> history;
   final List<TransferLine> transfers;
 }

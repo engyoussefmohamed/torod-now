@@ -35,18 +35,26 @@ public static class Account
               <li>عناوين الشحنة وصورها ووصفها، عشان تنفيذ النقل.</li>
               <li>للناقلين: صورة البطاقة وصورة شخصية ورخصة العربية، للتوثيق بس.</li>
               <li>مكان الناقل وقت تنفيذ الشحنة والتطبيق مفتوح، ويظهر للبايع والمشتري.</li>
-              <li>عمليات الدفع والسحب. بيانات الكارت عند شركة الدفع، ومابتوصلناش.</li>
+              <li>عمليات الدفع والسحب، ورقم المحفظة أو الحساب البنكي واسم صاحبه لو سحبت رصيدك. بيانات الكارت عند شركة الدفع، ومابتوصلناش.</li>
             </ul>
             <h2>مين يشوفها</h2>
-            <p>رقمك يظهر لأطراف الشحنة بعد الدفع بس. أوراق التوثيق يشوفها فريق المراجعة بس. مابنبيعش بياناتك.</p>
+            <p>رقمك يظهر لأطراف الشحنة بعد الدفع بس. أوراق التوثيق يشوفها فريق المراجعة بس. شركة الدفع بيوصلها اسمك ورقمك وبيانات السحب عشان تنفذ العملية، وشركة الرسايل بيوصلها رقمك. مابنبيعش بياناتك.</p>
             <h2>حذف بياناتك</h2>
             <p>من التطبيق: حسابي، وبعدها "حذف الحساب". <a href="/delete-account">التفاصيل هنا</a>.</p>
+            """)).AllowAnonymous();
+
+        // Where the payment page sends the buyer afterwards. It proves nothing, so it changes nothing.
+        app.MapGet("/paid", () => Page("ارجع للتطبيق", """
+            <p>ارجع لتطبيق Torod Now. حالة الشحنة هتتحدث لوحدها أول ما الدفع يتأكد.</p>
             """)).AllowAnonymous();
 
         app.MapGet("/terms", () => Page("شروط الاستخدام", """
             <ul>
               <li>المشتري بيدفع المبلغ مقدم، ويتحجز لحد ما يستلم.</li>
               <li>المشتري لازم يعاين قبل ما يدي كود الاستلام. بعد الكود الفلوس بتتحول فورًا.</li>
+              <li>الدفع بالكارت أو المحافظ عليه رسوم خدمة بتظهر قبل الدفع. بترجع لو الشحنة ماتمتش، إلا لو المشتري هو اللي لغى أو رفض بضاعة سليمة. الدفع من رصيد التطبيق من غير رسوم خدمة.</li>
+              <li>الفلوس بترجع بنفس الطريقة اللي اتدفعت بيها.</li>
+              <li>رسوم التحويل عند السحب على صاحب الرصيد، وبتتخصم من المبلغ اللي بيوصله.</li>
               <li>الإلغاء مجاني قبل ما الناقل يتحرك، وبعدها فيه تعويض للناقل على اللي لغى.</li>
               <li>لو المشتري رفض بضاعة سليمة، أجرة النقل عليه والبضاعة ترجع للبايع.</li>
               <li>لو فيه خلاف، الفلوس تفضل محجوزة لحد قرار فريق المراجعة.</li>
@@ -71,7 +79,7 @@ public static class Account
     /// </summary>
     private static async Task<List<string>> Remove(Sql sql, User me)
     {
-        var who = new { me.Id, me.Phone, Status.Finished, gone = $"deleted-{me.Id}" };
+        var who = new { me.Id, me.Phone, Status.Finished, gone = $"deleted-{me.Id}", withdrawKey = Otp.Key(me.Phone, Otp.Withdraw) };
         await sql.Value<long>("SELECT id FROM users WHERE id = @Id FOR UPDATE", who);
         var busy = await sql.Value<bool>(
             """
@@ -96,7 +104,9 @@ public static class Account
             UPDATE offers SET status = 'withdrawn' WHERE carrier_id = @Id AND status = 'active';
             DELETE FROM notifications WHERE user_id = @Id;
             DELETE FROM sessions WHERE user_id = @Id;
-            DELETE FROM otps WHERE phone = @Phone;
+            DELETE FROM otps WHERE phone IN (@Phone, @withdrawKey);
+            DELETE FROM otp_sends WHERE phone = @Phone;
+            UPDATE transfers SET destination = NULL, holder = NULL WHERE user_id = @Id;
             UPDATE shipments SET counterparty_phone = NULL WHERE counterparty_phone = @Phone AND status IN @Finished;
             UPDATE users SET phone = @gone, name = '', role = 'user', blocked = TRUE WHERE id = @Id;
             """, who);

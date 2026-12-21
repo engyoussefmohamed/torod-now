@@ -299,12 +299,12 @@ class _ReviewState extends State<_Review> with ActionRunner {
           ),
           choice(
             'ترجع، والغلط على البايع',
-            'المشتري يرجعله ${deal.buyerTotal.label} كامل، والبايع عليه ${deal.fee.label}',
+            'المشتري يرجعله ${deal.cardTotal.label} كامل، والبايع عليه ${deal.fee.label}',
             'return_seller_fault',
           ),
           choice(
             'رجّع الفلوس للمشتري وبس',
-            'للبضاعة الضايعة: يرجعله ${deal.buyerTotal.label}، والناقل والبايع مش هياخدوا حاجة',
+            'للبضاعة الضايعة: يرجعله ${deal.cardTotal.label}، والناقل والبايع مش هياخدوا حاجة',
             'refund',
           ),
         ],
@@ -340,7 +340,9 @@ class _ReviewState extends State<_Review> with ActionRunner {
             InfoRow('النقل على', s.feePayer.label),
             if (deal != null) ...[
               InfoRow('أجرة النقل', deal.fee.label),
-              InfoRow('المشتري', deal.buyerTotal.label, strong: true),
+              if (deal.serviceFee.piastres > 0) InfoRow('رسوم الخدمة', deal.serviceFee.label),
+              InfoRow('المشتري', deal.cardTotal.label, strong: true),
+              if (deal.paidFromWallet) const InfoRow('الدفع', 'من رصيد المحفظة'),
             ],
           ],
         ),
@@ -379,10 +381,23 @@ class AccountsPage extends StatelessWidget {
                 const Divider(height: 1),
                 InfoRow('محجوز لشحنات شغالة', money('held')),
                 InfoRow('أرصدة المستخدمين', money('owedToUsers')),
-                InfoRow('عمولات التطبيق', money('revenue'), strong: true),
+                InfoRow('دخل التطبيق (عمولات ورسوم خدمة)', money('revenue'), strong: true),
               ],
             ),
-            const Text('قارن الإجمالي بكشف شركة الدفع كل يوم.'),
+            const Text('دخل التطبيق قبل رسوم شركة الدفع. قارن الإجمالي بكشفها.'),
+            _checkCard(a['lastCheck'] as Json?),
+            SectionCard(
+              title: 'رصيد حساب السحب',
+              children: [
+                if (a['payoutBudget'] case final int budget)
+                  InfoRow('المتاح للتحويل', Money(budget).label, strong: true),
+                Text(
+                  a['payoutBudget'] == null
+                      ? 'مش معروف دلوقتي. في وضع التجربة مفيش حساب حقيقي.'
+                      : 'لو خلص، طلبات السحب بتستنى لحد ما تشحنه.',
+                ),
+              ],
+            ),
             SectionCard(
               title: 'تحويلات لسه ماخلصتش',
               children: [
@@ -400,6 +415,7 @@ class AccountsPage extends StatelessWidget {
                         t['status'] == 'failed' ? 'مانجحش' : 'بيتحول',
                         t['status'] == 'failed' ? Tone.bad : Tone.held,
                       ),
+                      if (t['status'] == 'failed') _RetryRefund(t['id'] as String, refresh),
                     ],
                   ),
               ],
@@ -418,7 +434,45 @@ class AccountsPage extends StatelessWidget {
   }
 }
 
-enum _Unit { percent, pounds, minutes, hours, count }
+Widget _checkCard(Json? check) {
+  final problems = (check?['problems'] as List? ?? const []).cast<String>();
+  return SectionCard(
+    title: 'المطابقة اليومية مع شركة الدفع',
+    children: [
+      if (check == null)
+        const Text('لسه مفيش. بتتعمل لوحدها كل يوم لما الدفع الحقيقي يشتغل.')
+      else if (problems.isEmpty)
+        NoteBox('يوم ${check['day']}: ${check['checked']} حركة، كلها مظبوطة.', tone: Tone.good)
+      else
+        NoteBox(problems.join('\n'), title: 'يوم ${check['day']}: ${problems.length} فرق', tone: Tone.bad),
+    ],
+  );
+}
+
+class _RetryRefund extends StatefulWidget {
+  const _RetryRefund(this.id, this.refresh);
+  final String id;
+  final Future<void> Function() refresh;
+
+  @override
+  State<_RetryRefund> createState() => _RetryRefundState();
+}
+
+class _RetryRefundState extends State<_RetryRefund> with ActionRunner {
+  @override
+  Widget build(BuildContext context) => TextButton(
+    onPressed: busy
+        ? null
+        : () async {
+            final api = context.api;
+            await run(() => api.send('POST', '/admin/transfers/${widget.id}/retry'));
+            await widget.refresh();
+          },
+    child: const Text('حوّل تاني'),
+  );
+}
+
+enum _Unit { percent, pounds, minutes, hours, count, onOff }
 
 const _settings = <String, (String, _Unit)>{
   'commission_bps': ('عمولة التطبيق من أجرة النقل', _Unit.percent),
@@ -429,6 +483,10 @@ const _settings = <String, (String, _Unit)>{
   'new_carrier_goods_cap': ('أقصى تمن بضاعة لناقل جديد', _Unit.pounds),
   'trusted_carrier_goods_cap': ('أقصى تمن بضاعة لناقل موثوق', _Unit.pounds),
   'trusted_after_trips': ('الناقل يبقى موثوق بعد', _Unit.count),
+  'service_fee_bps': ('رسوم الخدمة على المشتري: نسبة', _Unit.percent),
+  'service_fee_fixed': ('رسوم الخدمة على المشتري: مبلغ ثابت', _Unit.pounds),
+  'payments_on': ('استقبال الدفع', _Unit.onOff),
+  'withdrawals_on': ('سحب الأرصدة', _Unit.onOff),
 };
 
 class SettingsPage extends StatefulWidget {
@@ -494,7 +552,7 @@ class _SettingsPageState extends State<SettingsPage> with ActionRunner {
     final yes = await confirm(
       context,
       title: 'تحفظ الإعدادات؟',
-      text: 'هتتطبق على العروض اللي تتختار من دلوقتي. الشحنات اللي اتحدد سعرها مش هتتغير.',
+      text: 'النسب والرسوم هتتطبق على العروض اللي تتختار من دلوقتي. وقف الدفع أو السحب بيتنفذ فورًا.',
       yes: 'احفظ',
     );
     if (!yes) return;
@@ -518,20 +576,29 @@ class _SettingsPageState extends State<SettingsPage> with ActionRunner {
       actions: [FilledButton(onPressed: busy ? null : _save, child: const Text('احفظ'))],
       children: [
         for (final MapEntry(:key, :value) in _settings.entries)
-          TextField(
-            controller: _fields[key],
-            keyboardType: TextInputType.number,
-            decoration: InputDecoration(
-              labelText: value.$1,
-              suffixText: switch (value.$2) {
-                _Unit.percent => '%',
-                _Unit.pounds => 'جنيه',
-                _Unit.minutes => 'دقيقة',
-                _Unit.hours => 'ساعة',
-                _Unit.count => 'رحلة',
-              },
+          if (value.$2 == _Unit.onOff)
+            SwitchListTile(
+              title: Text(value.$1),
+              subtitle: const Text('وقفه في الطوارئ. الفلوس الراجعة للمشتري مابتتوقفش.'),
+              value: _fields[key]!.text == '1',
+              onChanged: (on) => setState(() => _fields[key]!.text = on ? '1' : '0'),
+            )
+          else
+            TextField(
+              controller: _fields[key],
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                labelText: value.$1,
+                suffixText: switch (value.$2) {
+                  _Unit.percent => '%',
+                  _Unit.pounds => 'جنيه',
+                  _Unit.minutes => 'دقيقة',
+                  _Unit.hours => 'ساعة',
+                  _Unit.count => 'رحلة',
+                  _Unit.onOff => null,
+                },
+              ),
             ),
-          ),
       ],
     );
   }

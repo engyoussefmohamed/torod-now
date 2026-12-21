@@ -21,7 +21,7 @@ await sql.query('DROP DATABASE IF EXISTS torod_e2e');
 
 const sites = await openSites([5101], 5102, { app: join(here, 'build/app'), admin: join(here, 'build/admin') });
 
-const server = spawn('dotnet', [join(root, 'backend/src/Torod.Api/bin/Debug/net10.0/Torod.Api.dll')], {
+const server = spawn('dotnet', [join(here, 'build/server/Torod.Api.dll')], {
   stdio: ['ignore', 'pipe', 'inherit'],
   env: {
     ...process.env, ASPNETCORE_ENVIRONMENT: 'Testing', ASPNETCORE_URLS: 'http://localhost:3100',
@@ -153,13 +153,17 @@ class Person {
     writeFileSync(join(shots, `${name}-${this.name}.png`), last);
   }
 
+  /** The code a real server would send by SMS. */
+  async sentCode() {
+    await this.see('الكود التجريبي');
+    return this.page.evaluate(() => /الكود التجريبي: (\d{6})/.exec(document.querySelector('flt-semantics-host').textContent
+      + [...document.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label')).join(' '))[1]);
+  }
+
   async logIn(phone, name) {
     await this.type('رقم الموبايل', phone);
     await this.tap('ابعت الكود');
-    await this.see('الكود التجريبي');
-    const code = await this.page.evaluate(() => /الكود التجريبي: (\d{6})/.exec(document.querySelector('flt-semantics-host').textContent
-      + [...document.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label')).join(' '))[1]);
-    await this.type('كود الدخول', code);
+    await this.type('كود الدخول', await this.sentCode());
     await this.tap('دخول');
     if (name) {
       await this.type('الاسم', name);
@@ -226,7 +230,10 @@ try {
   await staff.tap('وثّق الشخص');
   await staff.tap('وثّق العربية');
 
-  const newDeal = async (what) => {
+  // 2% and 3 pounds on paying online: 25.40 for a deal of 1,120.
+  await sql.query("REPLACE INTO torod_e2e.settings (name, value) VALUES ('service_fee_bps', 200), ('service_fee_fixed', 300)");
+
+  const newDeal = async (what, fromWallet = false) => {
     await seller.tap('أرسل طرد');
     await seller.place('مكان الاستلام', 'Downtown Cairo');
     await seller.place('مكان التسليم', 'Nasr City');
@@ -263,9 +270,16 @@ try {
     await buyer.tap('أختار العرض');
     await buyer.see('ادفع عشان الناقل يتحرك');
     await buyer.shot('13-pay');
-    await buyer.tap('ادفع 1,120');
-    await buyer.see('دفع تجريبي');
-    await buyer.tap('ادفع');
+    if (fromWallet) {
+      await buyer.tap('ادفع 1,120 جنيه من رصيدك');
+      await buyer.see('هيتخصم 1,120 جنيه من محفظتك');
+      await buyer.tap('ادفع من الرصيد');
+    } else {
+      await buyer.see('رسوم خدمة الدفع الأونلاين');
+      await buyer.tap('ادفع 1,145.40');
+      await buyer.see('دفع تجريبي');
+      await buyer.tap('ادفع');
+    }
     await buyer.see('الفلوس محجوزة في أمان');
 
     await carrier.tap('أنا في الطريق للاستلام');
@@ -311,16 +325,33 @@ try {
   await seller.see('1,000');
   await seller.shot('19-wallet');
   await seller.tap('اسحب رصيدي');
+  await seller.tap('حساب بنكي');
+  await seller.see('IBAN');
+  await seller.shot('20-withdraw-bank');
+  await seller.tap('فودافون كاش');
   await seller.type('رقم المحفظة', '01000000001');
   await seller.shot('20-withdraw');
-  await seller.tap('اسحب');
-  await seller.see('تحويلات ليك');
+  await seller.tap('التالي');
+  await seller.see('راجع وأكد السحب');
+  const sent = await seller.sentCode();
+  await seller.type('الكود اللي وصلك', sent === '111111' ? '222222' : '111111');
+  await seller.tap('أكد السحب');
+  await seller.see('الكود غلط');
+  await seller.type('الكود اللي وصلك', sent);
+  await seller.shot('20-withdraw-confirm');
+  await seller.tap('أكد السحب');
+  await seller.see('سحب على فودافون كاش');
 
-  step('a second delivery is refused and staff decide');
+  step('a second delivery is paid from the wallet, refused, and staff decide');
+  // The buyer earned this somewhere else.
+  await sql.query('USE torod_e2e');
+  const [txn] = await sql.query("INSERT INTO ledger_txns (ref) VALUES ('test:earned')");
+  await sql.query(`INSERT INTO ledger_entries (txn_id, account, owner_id, amount)
+    SELECT ?, 'user', id, 112000 FROM users WHERE phone = '+201000000002' UNION ALL SELECT ?, 'provider', NULL, -112000`, [txn.insertId, txn.insertId]);
   await back(buyer);
   await back(carrier);
   await seller.tap('أشحن');
-  await newDeal('Wooden desk');
+  await newDeal('Wooden desk', true);
   await buyer.tap('مش هستلم');
   await buyer.tap('البضاعة غلط أو تالفة');
   await buyer.type('السبب', 'Broken door');
@@ -335,17 +366,25 @@ try {
   await staff.type('سبب القرار', 'Photos are clear');
   await staff.tap('نفّذ القرار');
   await staff.see('البلاغ اتقفل');
-  await buyer.see('المبلغ رجع كامل للمشتري');
+  await buyer.see('المبلغ راجع كامل للمشتري');
 
   step('accounts, settings, account deletion');
   await back(staff);
   await staff.tap('الحسابات');
-  await staff.see('عمولات التطبيق');
+  await staff.see('دخل التطبيق');
   await staff.shot('23-accounts');
   await staff.tap('الإعدادات');
-  await staff.see('احفظ');
+  await staff.see('استقبال الدفع');
   await staff.shot('24-settings');
   await back(buyer);
+  await buyer.tap('محفظتي');
+  await buyer.see('1,120');
+  await buyer.see('دفعت شحنة رقم');
+  await buyer.shot('25-buyer-wallet');
+  // An account with money can't be deleted, so it is spent first.
+  const [out] = await sql.query("INSERT INTO ledger_txns (ref) VALUES ('test:spent')");
+  await sql.query(`INSERT INTO ledger_entries (txn_id, account, owner_id, amount)
+    SELECT ?, 'user', id, -112000 FROM users WHERE phone = '+201000000002' UNION ALL SELECT ?, 'provider', NULL, 112000`, [out.insertId, out.insertId]);
   await buyer.tap('حسابي');
   await buyer.shot('25-account');
   await buyer.tap('حذف الحساب');

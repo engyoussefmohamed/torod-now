@@ -15,6 +15,12 @@ public sealed class Settings
             ["new_carrier_goods_cap"] = (200_000, 0, Check.MaxAmount),
             ["trusted_carrier_goods_cap"] = (2_000_000, 0, Check.MaxAmount),
             ["trusted_after_trips"] = (10, 0, 1000),
+            // Covers what the payment company takes from the whole amount.
+            ["service_fee_bps"] = (0, 0, 1000),
+            ["service_fee_fixed"] = (0, 0, 10_000),
+            // Emergency stops: 1 is on.
+            ["payments_on"] = (1, 0, 1),
+            ["withdrawals_on"] = (1, 0, 1),
         };
 
     public Dictionary<string, long> Values { get; } = Rules.ToDictionary(r => r.Key, r => r.Value.Start);
@@ -27,6 +33,12 @@ public sealed class Settings
     public long NewCarrierGoodsCap => Values["new_carrier_goods_cap"];
     public long TrustedCarrierGoodsCap => Values["trusted_carrier_goods_cap"];
     public long TrustedAfterTrips => Values["trusted_after_trips"];
+
+    public bool PaymentsOn => Values["payments_on"] == 1;
+    public bool WithdrawalsOn => Values["withdrawals_on"] == 1;
+
+    public long ServiceFee(long buyerTotal) =>
+        Money.Share(buyerTotal, Values["service_fee_bps"]) + Values["service_fee_fixed"];
 
     public static async Task<Settings> Read(Sql sql)
     {

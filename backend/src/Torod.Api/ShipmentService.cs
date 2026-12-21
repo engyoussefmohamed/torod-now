@@ -263,21 +263,28 @@ public sealed class ShipmentService(Db db, AppConfig config, ILogger<ShipmentSer
             await Move(sql, s, "awaiting_payment", me.Id,
                 """
                 offer_id = @offerId, carrier_id = @CarrierId, fee = @Fee, buyer_total = @BuyerTotal, commission = @Commission,
-                cancel_fee = @CancelFee, pay_before = NOW(3) + INTERVAL @PayMinutes MINUTE
-                """, new { offerId, o.CarrierId, t.Fee, t.BuyerTotal, t.Commission, t.CancelFee, settings.PayMinutes });
+                cancel_fee = @CancelFee, service_fee = @serviceFee, pay_before = NOW(3) + INTERVAL @PayMinutes MINUTE
+                """, new { offerId, o.CarrierId, t.Fee, t.BuyerTotal, t.Commission, t.CancelFee,
+                    serviceFee = settings.ServiceFee(t.BuyerTotal), settings.PayMinutes });
             await Tell(sql, id, [s.BuyerId], "العرض اتحدد. ادفع عشان الناقل يتحرك.");
             await Tell(sql, id, [o.CarrierId], "عرضك اتقبل. استنى الدفع قبل ما تتحرك.");
         });
         return await View(me, id);
     }
 
-    /// <summary>Called once the payment company confirms the money arrived.</summary>
-    public async Task Funded(Sql sql, Shipment s, string paymentId)
+    /// <summary>Called once the money is held, from the payment company or from the buyer's own balance.</summary>
+    public async Task Funded(Sql sql, Shipment s, string paymentId, bool fromWallet)
     {
         var settings = await Settings.Read(sql);
         await Move(sql, s, "funded", s.BuyerId,
-            "pay_before = NULL, payment_id = @paymentId, deliver_before = NOW(3) + INTERVAL @DeliveryHours HOUR",
-            new { paymentId, settings.DeliveryHours });
+            """
+            pay_before = NULL, payment_id = @paymentId, deliver_before = NOW(3) + INTERVAL @DeliveryHours HOUR,
+            paid_from = @source, service_fee = @serviceFee
+            """, new
+            {
+                paymentId, settings.DeliveryHours, source = fromWallet ? "wallet" : "card",
+                serviceFee = fromWallet ? 0 : s.ServiceFee ?? 0,
+            });
         await Tell(sql, s.Id, [s.CarrierId, s.SellerId], "الفلوس اتحجزت. الناقل يقدر يتحرك.");
     }
 
@@ -351,7 +358,7 @@ public sealed class ShipmentService(Db db, AppConfig config, ILogger<ShipmentSer
         }
         await Move(sql, s, "cancelled", me.Id);
         if (from == "funded" || (from == "heading_to_pickup" && byCarrier))
-            await Settle(sql, s, Money.RefundedInFull(s.Terms, s.Parties));
+            await Settle(sql, s, Money.RefundedInFull(s.Terms, s.Parties, byBuyer: me.Id == s.BuyerId));
         else if (from == "heading_to_pickup")
             await Settle(sql, s, Money.CancelledOnTheWay(s.Terms, s.Parties, byBuyer: me.Id == s.BuyerId));
         await Tell(sql, id, s.Everyone.Where(u => u != me.Id), "الشحنة اتلغت.");
@@ -363,6 +370,7 @@ public sealed class ShipmentService(Db db, AppConfig config, ILogger<ShipmentSer
         await Move(sql, s, "open", actor,
             """
             offer_id = NULL, carrier_id = NULL, fee = NULL, buyer_total = NULL, commission = NULL, cancel_fee = NULL,
+            service_fee = NULL,
             pay_before = NULL, open_before = GREATEST(open_before, NOW(3) + INTERVAL 1 HOUR)
             """);
         await Tell(sql, s.Id, s.Everyone, "الاختيار اتلغى والشحنة رجعت تستقبل عروض.");
@@ -563,6 +571,7 @@ public sealed class ShipmentService(Db db, AppConfig config, ILogger<ShipmentSer
             fee = s.Fee, buyerTotal = s.BuyerTotal,
             sellerGets = s.GoodsPrice - s.Terms.SellerFee,
             carrierGets = s.Fee - s.Commission, commission = s.Commission, cancelFee = s.CancelFee,
+            serviceFee = s.ServiceFee ?? 0, paidFrom = s.PaidFrom,
         };
         view["payBefore"] = s.PayBefore;
         view["deliverBefore"] = s.DeliverBefore;

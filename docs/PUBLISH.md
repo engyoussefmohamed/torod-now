@@ -5,8 +5,8 @@
 
 | المطلوب | ليه | مكانه في الكود |
 |---|---|---|
-| شركة دفع مرخصة، ورد مكتوب منها ومن محامي على حجز الفلوس | الحجز نشاط منظم من البنك المركزي | `IPaymentProvider` في `Payments.cs` |
-| شركة SMS | كود الدخول | `IOtpSender` في `Auth.cs` |
+| شركة دفع مرخصة، ورد مكتوب منها ومن محامي على حجز الفلوس | الحجز نشاط منظم من البنك المركزي | [PAYMENTS.md](PAYMENTS.md) |
+| حساب SMS Misr | كود الدخول والسحب | [PAYMENTS.md](PAYMENTS.md) |
 | دومين واستضافة وقاعدة MySQL 8 عليها نسخ احتياطي | السيرفر | `App` و`ConnectionStrings` |
 | مزود خرائط بحساب | خرائط OpenStreetMap العامة مش للاستخدام التجاري | `TILE_URL` |
 | حساب Google Play، وحساب Apple وجهاز Mac للآيفون | المتاجر | |
@@ -27,6 +27,7 @@ App__UploadDir=/var/lib/torod/uploads
 App__WebOrigins__0=https://admin.example.com
 App__TrustProxy=true
 ```
+- مفاتيح الدفع والرسايل و`App__Live` و`App__PublicUrl`: في [PAYMENTS.md](PAYMENTS.md).
 - `TrustProxy` يتفعل بس لو السيرفر مش مفتوح للنت غير من الـ proxy.
 - يوزر MySQL مايبقاش root. أول تشغيل محتاج صلاحية إنشاء الجداول والـ triggers.
 - النسخ الاحتياطي يشمل القاعدة ومجلد الصور. جرب الاسترجاع قبل الإطلاق.
@@ -67,5 +68,5 @@ flutter build appbundle --dart-define=API_URL=https://api.example.com --dart-def
 
 ## 6. بعد التشغيل
 - راقب `/health`.
-- قارن صفحة الحسابات بكشف شركة الدفع كل يوم.
+- بص على المطابقة اليومية في صفحة الحسابات كل يوم، واشحن حساب السحب قبل ما يخلص.
 - ابدأ بمدينة واحدة وحدود صغيرة لتمن البضاعة.

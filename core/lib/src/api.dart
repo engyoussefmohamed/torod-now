@@ -107,6 +107,8 @@ class Api {
     return (url: j['url'] as String, amount: Money(j['amount'] as int));
   }
 
+  Future<void> payFromWallet(int id) => send('POST', '/shipments/$id/pay-from-wallet');
+
   Future<String> code(int id, {bool renew = false}) async =>
       ((await send(renew ? 'POST' : 'GET', '/shipments/$id/code')) as Json)['code'] as String;
   Future<void> cancel(int id) => send('POST', '/shipments/$id/cancel');
@@ -138,6 +140,25 @@ class Api {
 
   // Wallet
   Future<Wallet> wallet() async => Wallet.from(await send('GET', '/wallet') as Json);
-  Future<void> withdraw({required String key, required Money amount, required String destination}) =>
-      send('POST', '/wallet/withdraw', {'key': key, 'amount': amount.piastres, 'destination': destination});
+
+  /// Sends the code a withdrawal needs. Only a development server returns it.
+  Future<String?> withdrawCode() async =>
+      ((await send('POST', '/wallet/code')) as Json)['devCode'] as String?;
+  Future<void> withdraw({
+    required String key,
+    required Money amount,
+    required PayoutMethod method,
+    required String number,
+    required String code,
+    String? holder,
+    String? bank,
+  }) => send('POST', '/wallet/withdraw', {
+    'key': key,
+    'amount': amount.piastres,
+    'method': method.code,
+    'number': number,
+    'code': code,
+    'holder': ?holder,
+    'bank': ?bank,
+  });
 }

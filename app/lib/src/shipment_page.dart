@@ -21,25 +21,38 @@ class ShipmentPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: Text('شحنة رقم $id')),
-      body: Live<(Shipment, List<Offer>)>(
+      body: Live<(Shipment, List<Offer>, Money?)>(
         load: () async {
           final api = context.api;
           final s = await api.shipment(id);
           final seesOffers = s.status == ShipmentStatus.open && (s.iAmBuyer || s.iAmSeller);
-          return (s, seesOffers ? await api.offers(id) : const <Offer>[]);
+          final pays = s.status == ShipmentStatus.awaitingPayment && s.iAmBuyer;
+          return (
+            s,
+            seesOffers ? await api.offers(id) : const <Offer>[],
+            pays ? (await api.wallet()).balance : null,
+          );
         },
         builder: (context, value, refresh) =>
-            _ShipmentView(shipment: value.$1, offers: value.$2, refresh: refresh),
+            _ShipmentView(shipment: value.$1, offers: value.$2, balance: value.$3, refresh: refresh),
       ),
     );
   }
 }
 
 class _ShipmentView extends StatefulWidget {
-  const _ShipmentView({required this.shipment, required this.offers, required this.refresh});
+  const _ShipmentView({
+    required this.shipment,
+    required this.offers,
+    required this.balance,
+    required this.refresh,
+  });
 
   final Shipment shipment;
   final List<Offer> offers;
+
+  /// My wallet, when it is my turn to pay.
+  final Money? balance;
   final Future<void> Function() refresh;
 
   @override
@@ -129,15 +142,30 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
     }
   }
 
+  Future<void> _payFromWallet() async {
+    final yes = await confirm(
+      context,
+      title: 'تدفع من رصيدك؟',
+      text: 'هيتخصم ${s.money!.buyerTotal.label} من محفظتك ويفضل محجوز لحد ما تستلم.',
+      yes: 'ادفع من الرصيد',
+    );
+    if (yes) await _do((api) => api.payFromWallet(s.id));
+  }
+
+  /// Said before anything that ends the deal by the buyer's own choice.
+  String get _feeStays => s.iAmBuyer && s.payIsHeld && s.money!.serviceFee.piastres > 0
+      ? ' رسوم الخدمة ${s.money!.serviceFee.label} مابترجعش.'
+      : '';
+
   Future<void> _cancel() async {
     final lateFee = s.status == ShipmentStatus.headingToPickup && !s.iAmCarrier ? s.money : null;
     final yes = await confirm(
       context,
       title: 'تلغي الشحنة؟',
       text: lateFee != null
-          ? 'الناقل اتحرك فعلًا، فهيتخصم منك ${lateFee.cancelFee.label} تعويض ليه.'
+          ? 'الناقل اتحرك فعلًا، فهيتخصم منك ${lateFee.cancelFee.label} تعويض ليه.$_feeStays'
           : s.status == ShipmentStatus.funded || s.status == ShipmentStatus.headingToPickup
-          ? 'المبلغ المحجوز هيرجع كامل للمشتري.'
+          ? 'المبلغ المحجوز هيرجع للمشتري.$_feeStays'
           : 'مش هينفع ترجع في الإلغاء.',
       yes: 'ألغي الشحنة',
     );
@@ -170,7 +198,7 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
             onPressed: () => Navigator.pop(context, true),
             child: ListTile(
               title: const Text('البضاعة سليمة بس غيرت رأيي'),
-              subtitle: Text('هتتخصم منك أجرة النقل ${s.money!.fee.label} والباقي يرجعلك'),
+              subtitle: Text('هتتخصم منك أجرة النقل ${s.money!.fee.label} والباقي يرجعلك.$_feeStays'),
             ),
           ),
         ],
@@ -277,11 +305,21 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
         );
       case ShipmentStatus.awaitingPayment:
         final until = s.payBefore == null ? '' : ' قبل ${timeLabel(s.payBefore!)}';
+        final fee = s.money!.serviceFee;
+        final feeNote = fee.piastres == 0
+            ? ''
+            : ' الدفع الأونلاين عليه رسوم خدمة ${fee.label}، ومابترجعش لو أنت اللي لغيت.';
         return buyer
             ? (
                 title: 'ادفع عشان الناقل يتحرك',
-                text: 'المبلغ هيفضل محجوز لحد ما تستلم. ادفع$until.',
-                actions: [main('ادفع ${s.money!.buyerTotal.label}', _pay), cancel],
+                text: 'المبلغ هيفضل محجوز لحد ما تستلم. ادفع$until.$feeNote',
+                actions: [
+                  main('ادفع ${s.money!.cardTotal.label} أونلاين', _pay),
+                  if (widget.balance case final balance?
+                      when balance.piastres >= s.money!.buyerTotal.piastres)
+                    other('ادفع ${s.money!.buyerTotal.label} من رصيدك', _payFromWallet),
+                  cancel,
+                ],
               )
             : (
                 title: 'مستنيين المشتري يدفع',
@@ -297,7 +335,7 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
               )
             : (
                 title: 'الفلوس محجوزة في أمان',
-                text: 'الناقل هيتحرك للاستلام. الإلغاء مجاني لحد ما يتحرك.',
+                text: 'الناقل هيتحرك للاستلام. مفيش تعويض للناقل لو لغيت قبل ما يتحرك.$_feeStays',
                 actions: [cancel],
               );
       case ShipmentStatus.headingToPickup:
@@ -388,7 +426,7 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
       case ShipmentStatus.returned:
         return (title: 'البضاعة رجعت للبايع', text: 'الحساب اتقفل.', actions: const []);
       case ShipmentStatus.resolved:
-        return (title: 'البلاغ اتقفل', text: 'المبلغ رجع كامل للمشتري.', actions: const []);
+        return (title: 'البلاغ اتقفل', text: 'المبلغ راجع كامل للمشتري.', actions: const []);
       case ShipmentStatus.cancelled:
         return (
           title: 'الشحنة اتلغت',
@@ -540,7 +578,11 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
           InfoRow('أجرة النقل', deal.fee.label),
           if (s.isSale) InfoRow('النقل على', s.feePayer.label),
           const Divider(height: 1),
-          if (s.iAmBuyer) InfoRow('إجمالي المشتري', deal.buyerTotal.label, strong: true),
+          if (s.iAmBuyer) ...[
+            if (deal.serviceFee.piastres > 0) InfoRow('رسوم خدمة الدفع الأونلاين', deal.serviceFee.label),
+            InfoRow('إجمالي المشتري', deal.cardTotal.label, strong: true),
+            if (deal.paidFromWallet) const InfoRow('الدفع', 'من رصيد المحفظة'),
+          ],
           if (s.iAmSeller && s.isSale) InfoRow('البايع هياخد', deal.sellerGets.label, strong: true),
           if (s.iAmCarrier) ...[
             InfoRow('عمولة التطبيق', deal.commission.label),
