@@ -92,7 +92,12 @@ class NoticesPage extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('الإشعارات')),
       body: Live<List<Notice>>(
-        load: context.api.notices,
+        load: () async {
+          final api = context.api;
+          final notices = await api.notices();
+          if (notices.isNotEmpty) await api.sawNotices(notices.first.id);
+          return notices;
+        },
         builder: (context, notices, refresh) => PageBody(
           onRefresh: refresh,
           children: [

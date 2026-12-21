@@ -177,8 +177,38 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
   }
 
   Future<void> _report() async {
-    final reason = await askText(context, title: 'بلّغ عن مشكلة', hint: 'إيه اللي حصل؟', yes: 'ابعت البلاغ');
-    if (reason != null) await _do((api) => api.dispute(s.id, reason));
+    final api = context.api;
+    await _openReport(
+      'بلّغ عن مشكلة',
+      'إيه اللي حصل؟',
+      'ابعت البلاغ',
+      (why, photos) => api.dispute(s.id, why, photos),
+    );
+  }
+
+  Future<void> _openReport(
+    String title,
+    String hint,
+    String yes,
+    Future<void> Function(String reason, List<String> photos) submit,
+  ) async {
+    final done = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _ReportSheet(title: title, hint: hint, yes: yes, submit: submit),
+    );
+    if (done ?? false) await widget.refresh();
+  }
+
+  Future<void> _withdrawOffer() async {
+    final yes = await confirm(
+      context,
+      title: 'تسحب عرضك؟',
+      text: 'العميل مش هيشوفه تاني. تقدر تبعت عرض جديد بعدين.',
+      yes: 'اسحب العرض',
+    );
+    if (yes) await _do((api) => api.withdrawOffer(s.id));
   }
 
   Future<void> _refuse() async {
@@ -205,8 +235,17 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
       ),
     );
     if (fine == null || !mounted) return;
+    if (!fine) {
+      final api = context.api;
+      return _openReport(
+        'وضّح المشكلة',
+        'السبب',
+        'أكد الرفض',
+        (why, photos) => api.refuse(s.id, goodsAreFine: false, reason: why, photos: photos),
+      );
+    }
     final reason = await askText(context, title: 'وضّح السبب', hint: 'السبب', yes: 'أكد الرفض');
-    if (reason != null) await _do((api) => api.refuse(s.id, goodsAreFine: fine, reason: reason));
+    if (reason != null) await _do((api) => api.refuse(s.id, goodsAreFine: true, reason: reason));
   }
 
   Future<void> _showCode() => run(() async {
@@ -286,15 +325,17 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
         );
       case ShipmentStatus.open:
         if (!buyer && !seller) {
-          return (
-            title: 'الشحنة متاحة',
-            text: 'ابعت سعرك للعميل.',
-            actions: [
-              main('ابعت عرض سعر', () async {
-                if (await showOfferSheet(context, s)) await widget.refresh();
-              }),
-            ],
-          );
+          Future<void> offer() async {
+            if (await showOfferSheet(context, s)) await widget.refresh();
+          }
+
+          return s.myPrice == null
+              ? (title: 'الشحنة متاحة', text: 'ابعت سعرك للعميل.', actions: [main('ابعت عرض سعر', offer)])
+              : (
+                  title: 'عرضك ${s.myPrice!.label}',
+                  text: 'مستنيين العميل يختار. هنبلغك لو اختارك.',
+                  actions: [main('عدّل عرضك', offer), other('اسحب العرض', _withdrawOffer)],
+                );
         }
         return (
           title: widget.offers.isEmpty ? 'بندور على ناقلين' : 'وصلك ${widget.offers.length} عرض',
@@ -475,6 +516,20 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
         Align(alignment: AlignmentDirectional.centerStart, child: ToneChip(s.status.label, s.status.tone)),
         NoteBox(now.text, title: now.title, tone: s.status.tone),
         if (_code case final code?) _CodeCard(code),
+        for (final r in s.reports)
+          SectionCard(
+            title: 'البلاغ',
+            children: [
+              Text(r.reason),
+              if (r.photos.isNotEmpty)
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [for (final id in r.photos) ServerImage(id, label: 'صورة البلاغ')],
+                ),
+              Text(timeLabel(r.at), style: Theme.of(context).textTheme.bodyMedium?.muted),
+            ],
+          ),
         for (final (label, person) in toRate)
           _RateCard(
             label: label,
@@ -693,6 +748,126 @@ class _RateCard extends StatelessWidget {
           style: Theme.of(context).textTheme.bodyMedium?.muted,
         ),
       ],
+    );
+  }
+}
+
+/// What went wrong, with photos of it: staff decide where the money goes from these.
+class _ReportSheet extends StatefulWidget {
+  const _ReportSheet({required this.title, required this.hint, required this.yes, required this.submit});
+
+  final String title;
+  final String hint;
+  final String yes;
+  final Future<void> Function(String reason, List<String> photos) submit;
+
+  @override
+  State<_ReportSheet> createState() => _ReportSheetState();
+}
+
+class _ReportSheetState extends State<_ReportSheet> with ActionRunner {
+  static const _most = 5;
+  final _reason = TextEditingController();
+  final List<({Uint8List bytes, String id})> _photos = [];
+  String? _problem;
+
+  @override
+  void dispose() {
+    _reason.dispose();
+    super.dispose();
+  }
+
+  @override
+  void say(String message) => setState(() => _problem = message);
+
+  Future<void> _add({required bool camera}) => run(() async {
+    final api = context.api;
+    final bytes = await device.takePhoto(camera: camera);
+    if (bytes == null) return;
+    final id = await api.upload(bytes);
+    if (mounted) setState(() => _photos.add((bytes: bytes, id: id)));
+  });
+
+  Future<void> _send() async {
+    final reason = _reason.text.trim();
+    if (reason.length < 3) return say('اكتب إيه المشكلة.');
+    setState(() => _problem = null);
+    final done = await run(() => widget.submit(reason, [for (final p in _photos) p.id]));
+    if (done && mounted) Navigator.pop(context, true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final full = busy || _photos.length >= _most;
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(16, 24, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 12,
+        children: [
+          Text(widget.title, style: Theme.of(context).textTheme.titleLarge?.bold),
+          TextField(
+            controller: _reason,
+            minLines: 2,
+            maxLines: 5,
+            maxLength: 1000,
+            decoration: InputDecoration(
+              labelText: widget.hint,
+              errorText: _problem,
+              errorMaxLines: 3,
+              counterText: '',
+            ),
+          ),
+          const Text('ضيف صور للمشكلة، لحد 5. دي أهم حاجة بنحكم بيها.'),
+          if (_photos.isNotEmpty)
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final p in _photos)
+                  Stack(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Image.memory(p.bytes, width: 96, height: 96, fit: BoxFit.cover),
+                      ),
+                      PositionedDirectional(
+                        top: 0,
+                        end: 0,
+                        child: IconButton.filled(
+                          tooltip: 'شيل الصورة',
+                          iconSize: 18,
+                          onPressed: busy ? null : () => setState(() => _photos.remove(p)),
+                          icon: const Icon(Icons.close),
+                        ),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          Row(
+            spacing: 8,
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: full ? null : () => _add(camera: true),
+                  icon: const Icon(Icons.photo_camera_outlined),
+                  label: const Text('صوّر'),
+                ),
+              ),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: full ? null : () => _add(camera: false),
+                  icon: const Icon(Icons.photo_library_outlined),
+                  label: const Text('من الصور'),
+                ),
+              ),
+            ],
+          ),
+          FilledButton(onPressed: busy ? null : _send, child: Text(widget.yes)),
+        ],
+      ),
     );
   }
 }

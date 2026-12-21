@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
 using MySqlConnector;
 using Torod.Api;
 using Xunit;
@@ -597,6 +598,111 @@ public sealed class ServerTests(World w) : IClassFixture<World>, IAsyncLifetime
             return (int)response.StatusCode;
         }
         Assert.Equal((200, 403), (await Start(phone), await Start(w.NewPhone("011"))));
+    }
+
+    // ---- papers, notices, offers, reports, users ----
+
+    [Fact]
+    public async Task Replaced_papers_and_abandoned_photos_are_removed_and_photos_in_use_stay()
+    {
+        var c = await w.Person();
+        string first = await w.Photo(c), second = await w.Photo(c);
+        await w.Ok(c, "POST", "/carrier", new { idFront = first, idBack = first, selfie = first });
+        await w.Ok(w.Staff, "PATCH", $"/admin/carriers/{c.Id}", new { status = "rejected", note = "مش واضحة" });
+        await w.Ok(c, "POST", "/carrier", new { idFront = second, idBack = second, selfie = second });
+        var deal = await w.DealAt("transit");
+        string goods = (string)(await w.Ok(deal.Seller, "GET", $"/shipments/{deal.Id}"))["photos"]![0]!,
+            pickup = (string)(await w.Ok(deal.Seller, "GET", $"/shipments/{deal.Id}"))["pickupPhoto"]!;
+        bool OnDisk(string id) => File.Exists(Path.Combine(w.Uploads, id));
+        var cleanup = w.Services.GetRequiredService<Cleanup>();
+        await cleanup.Run();
+        Assert.True(OnDisk(first), "less than a day old");
+        await w.Sql("UPDATE files SET created_at = NOW(3) - INTERVAL 2 DAY");
+        await cleanup.Run();
+        Assert.Equal((false, true, true, true), (OnDisk(first), OnDisk(second), OnDisk(goods), OnDisk(pickup)));
+
+        // Deleting the account doesn't wait for a day.
+        await w.Ok(w.Staff, "PATCH", $"/admin/carriers/{c.Id}", new { status = "rejected" });
+        var third = await w.Photo(c);
+        await w.Ok(c, "POST", "/carrier", new { idFront = third, idBack = third, selfie = third });
+        await w.Ok(c, "DELETE", "/me");
+        Assert.Equal((false, false), (OnDisk(second), OnDisk(third)));
+    }
+
+    [Fact]
+    public async Task People_hear_about_their_papers_and_the_bell_counts_what_is_new()
+    {
+        var c = await w.NewCarrier();
+        async Task<int> Unread() => (int)(await w.Ok(c, "GET", "/notifications/unread"))["count"]!;
+        var notices = (await w.Ok(c, "GET", "/notifications")).AsArray();
+        Assert.Equal(["عربيتك اتوثقت.", "حسابك اتوثق."], notices.Select(n => (string)n!["text"]!));
+        Assert.Equal(2, await Unread());
+        await w.Ok(c, "POST", "/notifications/seen", new { id = (long)notices[1]!["id"]! });
+        Assert.Equal(1, await Unread());
+        await w.Ok(c, "POST", "/notifications/seen", new { id = long.MaxValue }); // can't silence what isn't there yet
+        Assert.Equal(0, await Unread());
+        await w.Ok(w.Staff, "PATCH", $"/admin/carriers/{c.Id}", new { status = "suspended", note = "بلاغات" });
+        Assert.Equal(1, await Unread());
+    }
+
+    [Fact]
+    public async Task A_carrier_sees_and_takes_back_their_own_offer()
+    {
+        var d = await w.OpenDeal();
+        var page = $"/shipments/{d.Id}";
+        Assert.Null((await w.Ok(d.Carrier, "GET", page))["myPrice"]);
+        await w.Ok(d.Carrier, "POST", page + "/offers", new { price = 12_000, etaMinutes = 30 });
+        Assert.Equal(12_000, (long)(await w.Ok(d.Carrier, "GET", page))["myPrice"]!);
+        Assert.Null((await w.Ok(await w.NewCarrier(), "GET", page))["myPrice"]);
+        await w.Ok(d.Carrier, "DELETE", page + "/offers");
+        Assert.Null((await w.Ok(d.Carrier, "GET", page))["myPrice"]);
+        Assert.Empty((await w.Ok(d.Buyer, "GET", page + "/offers")).AsArray());
+    }
+
+    [Fact]
+    public async Task Report_photos_are_for_the_people_on_the_shipment_and_staff()
+    {
+        var d = await w.DealAt("arrived");
+        var photo = await w.Photo(d.Buyer);
+        object Refusal(params string[] photos) => new { goodsAreFine = false, reason = "البضاعة مكسورة", photos };
+        await w.Fails("bad_input", d.Buyer, "POST", $"/shipments/{d.Id}/refuse", Refusal(await w.Photo(d.Seller)));
+        await w.Fails("bad_input", d.Buyer, "POST", $"/shipments/{d.Id}/refuse", Refusal([.. Enumerable.Repeat(photo, 6)]));
+        await w.Ok(d.Buyer, "POST", $"/shipments/{d.Id}/refuse", Refusal(photo));
+        foreach (var (who, status) in new[] { (d.Seller, 200), (d.Carrier, 200), (w.Staff, 200), (await w.NewCarrier(), 404) })
+        {
+            using var response = await w.Send(who, "GET", $"/files/{photo}");
+            Assert.Equal(status, (int)response.StatusCode);
+        }
+        var report = (await w.Ok(d.Seller, "GET", $"/shipments/{d.Id}"))["reports"]![0]!;
+        Assert.Equal(("البضاعة مكسورة", photo), ((string)report["reason"]!, (string)report["photos"]![0]!));
+    }
+
+    [Fact]
+    public async Task Admins_find_people_and_shipments()
+    {
+        var admin = await w.WithRole("admin");
+        var d = await w.OpenDeal();
+        await w.Ok(d.Buyer, "PATCH", "/me", new { name = "منى 100%" });
+        async Task<long[]> Find(string what, string q) =>
+            (await w.Ok(admin, "GET", $"/admin/{what}?q={Uri.EscapeDataString(q)}")).AsArray().Select(r => (long)r!["id"]!).ToArray();
+        Assert.Equal([d.Buyer.Id], await Find("users", d.Buyer.Phone));
+        Assert.Equal([d.Buyer.Id], await Find("users", "100%"));
+        Assert.Empty(await Find("users", "نى_100"));
+        Assert.Equal([d.Id], await Find("shipments", d.Buyer.Phone));
+        Assert.Contains(d.Id, await Find("shipments", $"{d.Id}"));
+        Assert.Contains(d.Id, await Find("shipments", "تلاجة"));
+        Assert.Contains(d.Seller.Id, await Find("users", ""));
+        await w.Fails("forbidden", w.Staff, "GET", "/admin/users");
+        await w.Fails("forbidden", d.Buyer, "GET", "/admin/users");
+    }
+
+    [Fact]
+    public async Task The_support_number_shows_only_when_set()
+    {
+        Assert.Null((await w.Ok(null, "GET", "/support"))["whatsapp"]);
+        await using var with = w.WithWebHostBuilder(b => b.UseSetting("App:SupportPhone", "01012345678"));
+        using var http = with.CreateClient();
+        Assert.Contains("\"201012345678\"", await http.GetStringAsync("/support", TestContext.Current.CancellationToken));
     }
 
     // ---- accounts and settings ----

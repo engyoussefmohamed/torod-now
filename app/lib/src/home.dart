@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:torod_core/torod_core.dart';
@@ -24,17 +26,7 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     const pages = [ShipTab(), CarryTab(), WalletTab(), AccountTab()];
     return Scaffold(
-      appBar: AppBar(
-        title: const TorodLogo(),
-        actions: [
-          IconButton(
-            tooltip: 'الإشعارات',
-            icon: const Icon(Icons.notifications_outlined),
-            onPressed: () =>
-                Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const NoticesPage())),
-          ),
-        ],
-      ),
+      appBar: AppBar(title: const TorodLogo(), actions: [const _Bell()]),
       // Only the open tab exists, so the others don't keep asking the server.
       body: pages[_tab],
       bottomNavigationBar: NavigationBar(
@@ -51,6 +43,59 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
+/// Says how many notices are new.
+class _Bell extends StatefulWidget {
+  const _Bell();
+
+  @override
+  State<_Bell> createState() => _BellState();
+}
+
+class _BellState extends State<_Bell> {
+  Timer? _timer;
+  int _new = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.paused) _count();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _count());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _count() async {
+    if (!mounted) return;
+    try {
+      final count = await context.api.unreadNotices();
+      if (mounted) setState(() => _new = count);
+    } on ApiException {
+      // Asked again in a moment.
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: _new == 0 ? 'الإشعارات' : 'الإشعارات، $_new جديد',
+    icon: Badge(
+      isLabelVisible: _new > 0,
+      label: Text(_new > 99 ? '99+' : '$_new'),
+      backgroundColor: Brand.red,
+      child: const Icon(Icons.notifications_outlined),
+    ),
+    onPressed: () async {
+      await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const NoticesPage()));
+      await _count();
+    },
+  );
+}
+
 Future<void> openShipment(BuildContext context, int id) =>
     Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ShipmentPage(id)));
 
@@ -63,7 +108,6 @@ class ShipTab extends StatefulWidget {
 }
 
 class _ShipTabState extends State<ShipTab> with ActionRunner {
-  static const _sheetStart = 0.5;
   LatLng? _me;
 
   @override
@@ -82,45 +126,10 @@ class _ShipTabState extends State<ShipTab> with ActionRunner {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, box) => Stack(
-        children: [
-          // Ends under the sheet, so the map's middle is the middle of what shows.
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: box.maxHeight * _sheetStart - 24,
-            child: TorodMap(me: _me),
-          ),
-          PositionedDirectional(
-            end: 16,
-            bottom: box.maxHeight * _sheetStart + 8,
-            child: FloatingActionButton.small(
-              heroTag: null,
-              tooltip: 'مكاني',
-              backgroundColor: Colors.white,
-              foregroundColor: Brand.navy,
-              onPressed: busy ? null : _findMe,
-              child: const Icon(Icons.my_location),
-            ),
-          ),
-          DraggableScrollableSheet(
-            initialChildSize: _sheetStart,
-            minChildSize: 0.3,
-            snap: true,
-            snapSizes: const [_sheetStart],
-            builder: (context, scroll) => DecoratedBox(
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-                boxShadow: [BoxShadow(color: Color(0x26000000), blurRadius: 16, offset: Offset(0, -2))],
-              ),
-              child: _Choices(scroll),
-            ),
-          ),
-        ],
-      ),
+    return MapAndSheet(
+      map: TorodMap(me: _me),
+      onFindMe: busy ? null : _findMe,
+      sheet: _Choices.new,
     );
   }
 }
@@ -152,14 +161,7 @@ class _Choices extends StatelessWidget {
           controller: scroll,
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
           children: [
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                margin: const EdgeInsets.symmetric(vertical: 10),
-                decoration: BoxDecoration(color: Brand.line, borderRadius: BorderRadius.circular(2)),
-              ),
-            ),
+            const SheetHandle(),
             Text('عايز تعمل إيه؟', style: text.titleLarge?.bold),
             const SizedBox(height: 12),
             Row(
@@ -295,7 +297,9 @@ class _WhereTo extends StatelessWidget {
                 spacing: 10,
                 children: [
                   const Icon(Icons.search, color: Brand.navy),
-                  Expanded(child: Text('هتبعت إيه، ولفين؟', style: Theme.of(context).textTheme.bodyLarge?.muted)),
+                  Expanded(
+                    child: Text('هتبعت إيه، ولفين؟', style: Theme.of(context).textTheme.bodyLarge?.muted),
+                  ),
                   const Icon(Icons.chevron_left, color: Brand.navy),
                 ],
               ),

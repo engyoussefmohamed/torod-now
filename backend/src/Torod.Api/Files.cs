@@ -19,8 +19,9 @@ public static class Files
     public static async Task MustOwn(Sql sql, long userId, params Guid[] files)
     {
         var ids = files.Distinct().Select(f => f.ToString()).ToArray();
-        var found = await sql.Value<int>("SELECT COUNT(*) FROM files WHERE owner_id = @userId AND id IN @ids", new { userId, ids });
-        Check.That(found == ids.Length, "file", "unknown file");
+        // Locked, so Cleanup can't remove one while it is being attached.
+        var found = await sql.All<string>("SELECT id FROM files WHERE owner_id = @userId AND id IN @ids FOR SHARE", new { userId, ids });
+        Check.That(found.Count == ids.Length, "file", "unknown file");
     }
 
     public static void Map(IEndpointRouteBuilder app)
@@ -40,8 +41,8 @@ public static class Files
             return Results.Created((string?)null, new { id });
         }).DisableAntiforgery(); // logins travel in a header, not a cookie
 
-        // Identity papers: owner and staff only. Goods photos: also the people on
-        // the shipment, and approved carriers while it is open.
+        // Identity papers: owner and staff only. Goods and report photos: also the people
+        // on the shipment. Goods photos: also approved carriers while it is open.
         app.MapGet("/files/{id:guid}", async (Guid id, User me, Db db, AppConfig config, HttpResponse response) =>
         {
             var file = await db.Read(async sql =>
@@ -57,6 +58,9 @@ public static class Files
                         OR (s.status = 'awaiting_approval' AND s.counterparty_phone = @phone)
                         OR (s.status = 'open' AND p.file_id IS NOT NULL AND EXISTS (
                           SELECT 1 FROM carrier_profiles c WHERE c.user_id = @me AND c.status = 'approved'))))
+                      OR EXISTS (SELECT 1 FROM dispute_photos p JOIN disputes d ON d.id = p.dispute_id
+                        JOIN shipments s ON s.id = d.shipment_id
+                        WHERE p.file_id = @id AND @me IN (s.buyer_id, s.seller_id, s.carrier_id))
                     """, new { id = id.ToString(), me = me.Id, phone = me.Phone });
                 return allowed ? row : null;
             });

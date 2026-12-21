@@ -31,7 +31,7 @@ public sealed class ShipmentService(Db db, AppConfig config, ILogger<ShipmentSer
         s.Status = to;
     }
 
-    private static Task Tell(Sql sql, long shipmentId, IEnumerable<long?> users, string text) => sql.Run(
+    public static Task Tell(Sql sql, long? shipmentId, IEnumerable<long?> users, string text) => sql.Run(
         "INSERT INTO notifications (user_id, shipment_id, text) VALUES (@user, @shipmentId, @text)",
         users.Where(u => u is not null).Distinct().Select(user => new { user, shipmentId, text }));
 
@@ -377,7 +377,7 @@ public sealed class ShipmentService(Db db, AppConfig config, ILogger<ShipmentSer
     }
 
     /// <summary>The buyer inspects and says no. Sound goods go back; anything else waits for staff.</summary>
-    public async Task<object> Refuse(User me, long id, bool goodsAreFine, string reason)
+    public async Task<object> Refuse(User me, long id, bool goodsAreFine, string reason, Guid[] photos)
     {
         var why = Check.Text(reason, "reason", 3, 1000);
         await db.Tx(async sql =>
@@ -386,7 +386,7 @@ public sealed class ShipmentService(Db db, AppConfig config, ILogger<ShipmentSer
             if (s.BuyerId != me.Id) throw new AppError("not_found");
             if (s.Status != "at_receiver") throw WrongStatus(s);
             if (goodsAreFine) await StartReturn(sql, s, me.Id, "buyer", why);
-            else await OpenDispute(sql, s, me.Id, why);
+            else await OpenDispute(sql, s, me.Id, why, photos);
         });
         return await View(me, id);
     }
@@ -400,21 +400,25 @@ public sealed class ShipmentService(Db db, AppConfig config, ILogger<ShipmentSer
         await Tell(sql, s.Id, s.Everyone, "البضاعة راجعة للبايع.");
     }
 
-    private static async Task OpenDispute(Sql sql, Shipment s, long? by, string reason)
+    private static async Task OpenDispute(Sql sql, Shipment s, long? by, string reason, params Guid[] photos)
     {
+        Check.That(photos.Length <= 5, "photos", "up to 5");
+        if (photos.Length > 0) await Files.MustOwn(sql, by!.Value, photos);
         await Move(sql, s, "disputed", by);
-        await sql.Run("INSERT INTO disputes (shipment_id, opened_by, reason) VALUES (@Id, @by, @reason)", new { s.Id, by, reason });
+        var dispute = await sql.Insert("INSERT INTO disputes (shipment_id, opened_by, reason) VALUES (@Id, @by, @reason)", new { s.Id, by, reason });
+        await sql.Run("INSERT INTO dispute_photos (dispute_id, file_id) VALUES (@dispute, @file)",
+            photos.Distinct().Select(f => new { dispute, file = f.ToString() }));
         await Tell(sql, s.Id, s.Everyone, "فيه بلاغ على الشحنة. الفلوس محجوزة لحد ما نراجعه.");
     }
 
-    public async Task<object> Dispute(User me, long id, string reason)
+    public async Task<object> Dispute(User me, long id, string reason, Guid[] photos)
     {
         var why = Check.Text(reason, "reason", 3, 1000);
         await db.Tx(async sql =>
         {
             var s = await Lock(sql, id);
             if (!s.Has(me.Id)) throw new AppError("not_found");
-            await OpenDispute(sql, s, me.Id, why);
+            await OpenDispute(sql, s, me.Id, why, photos);
         });
         return await View(me, id);
     }
@@ -550,6 +554,8 @@ public sealed class ShipmentService(Db db, AppConfig config, ILogger<ShipmentSer
         if (roles.Count == 0 && !asked && !me.IsStaff)
         {
             if (s.Status != "open" || !await Carriers.CanCarry(sql, me.Id)) throw new AppError("not_found");
+            view["myPrice"] = await sql.Value<long?>(
+                "SELECT price FROM offers WHERE shipment_id = @id AND carrier_id = @me AND status = 'active'", new { id, me = me.Id });
             return view;
         }
 
@@ -577,6 +583,12 @@ public sealed class ShipmentService(Db db, AppConfig config, ILogger<ShipmentSer
         view["deliverBefore"] = s.DeliverBefore;
         view["pickupPhoto"] = s.PickupPhoto;
         view["carrierAt"] = s.CarrierSeenAt is null ? null : new { lat = s.CarrierLat, lng = s.CarrierLng, at = s.CarrierSeenAt };
+        var reports = await sql.Rows(
+            "SELECT id, reason, opened_by AS openedBy, created_at AS at FROM disputes WHERE shipment_id = @id ORDER BY id", new { id });
+        var evidence = await sql.All<(long Dispute, string File)>(
+            "SELECT p.dispute_id, p.file_id FROM dispute_photos p JOIN disputes d ON d.id = p.dispute_id WHERE d.shipment_id = @id", new { id });
+        foreach (var r in reports) r["photos"] = evidence.Where(e => e.Dispute == (long)r["id"]!).Select(e => e.File);
+        view["reports"] = reports;
         view["events"] = await sql.Rows(
             """
             SELECT from_status AS `from`, to_status AS `to`, note, created_at AS at

@@ -108,7 +108,7 @@ class _WithdrawSheet extends StatefulWidget {
 }
 
 class _WithdrawSheetState extends State<_WithdrawSheet> with ActionRunner {
-  late final _amount = TextEditingController(text: _pounds(widget.balance));
+  late final _amount = TextEditingController(text: widget.balance.typed);
   final _number = TextEditingController();
   final _holder = TextEditingController();
   final _code = TextEditingController();
@@ -122,11 +122,6 @@ class _WithdrawSheetState extends State<_WithdrawSheet> with ActionRunner {
 
   /// Kept while the same request is retried, so it can't be paid twice.
   String _key = _newKey();
-
-  static String _pounds(Money m) {
-    final rest = m.piastres % 100;
-    return '${m.piastres ~/ 100}${rest == 0 ? '' : '.${rest.toString().padLeft(2, '0')}'}';
-  }
 
   @override
   void dispose() {
@@ -288,7 +283,11 @@ class _WithdrawSheetState extends State<_WithdrawSheet> with ActionRunner {
       textDirection: TextDirection.ltr,
       autofillHints: const [AutofillHints.oneTimeCode],
       inputFormatters: [LengthLimitingTextInputFormatter(6)],
-      decoration: InputDecoration(labelText: 'الكود اللي وصلك في رسالة', errorText: _problem, errorMaxLines: 3),
+      decoration: InputDecoration(
+        labelText: 'الكود اللي وصلك في رسالة',
+        errorText: _problem,
+        errorMaxLines: 3,
+      ),
     ),
     FilledButton(onPressed: busy ? null : _withdraw, child: const Text('أكد السحب')),
     Row(

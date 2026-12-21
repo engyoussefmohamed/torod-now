@@ -9,6 +9,27 @@ public static class Admin
     public sealed record Resolution(string Outcome, string Note);
     public sealed record AccountChange(string? Role = null, bool? Blocked = null);
 
+    private sealed class Search
+    {
+        public bool All { get; }
+        public long? Number { get; }
+        public string Like { get; }
+        public string Phone { get; }
+
+        public Search(string typed)
+        {
+            var text = Check.Text(typed, "q", 0, 100);
+            // As typed on an Arabic keyboard too.
+            var digits = string.Concat(text.Select(c => c is >= '٠' and <= '٩' ? (char)(c - '٠' + '0') : c));
+            All = text == "";
+            Number = long.TryParse(digits, out var number) ? number : null;
+            Like = $"%{text.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_")}%";
+            // Kept as +201..., usually typed as 01...
+            var phone = digits.Replace(" ", "").TrimStart('+', '0');
+            Phone = phone.Length >= 4 && phone.All(char.IsAsciiDigit) ? $"%{phone}%" : "";
+        }
+    }
+
     public static void Map(IEndpointRouteBuilder root)
     {
         var app = root.MapGroup("/admin").WithMetadata(new Needs("staff"));
@@ -40,6 +61,12 @@ public static class Admin
                 var found = await sql.Run("UPDATE carrier_profiles SET status = @Status, note = @note WHERE user_id = @id",
                     new { b.Status, note, id });
                 if (found == 0) throw new AppError("not_found");
+                await ShipmentService.Tell(sql, null, [id], b.Status switch
+                {
+                    "approved" => "حسابك اتوثق.",
+                    "rejected" => "أوراقك اترفضت. افتح \"أنقل\" واعرف السبب وابعتها تاني.",
+                    _ => "حسابك كناقل اتوقف. افتح \"أنقل\" واعرف السبب.",
+                });
                 await ShipmentService.Audit(sql, me, "carrier.status", $"user:{id}", new { b.Status, note });
             });
             return Results.NoContent();
@@ -54,6 +81,9 @@ public static class Admin
                     ?? throw new AppError("not_found");
                 if (owner == me.Id) throw new AppError("conflict_of_interest");
                 await sql.Run("UPDATE vehicles SET status = @Status WHERE id = @id", new { b.Status, id });
+                await ShipmentService.Tell(sql, null, [owner], b.Status == "approved"
+                    ? "عربيتك اتوثقت."
+                    : "رخصة عربيتك اترفضت. ضيفها تاني بصورة واضحة.");
                 await ShipmentService.Audit(sql, me, "vehicle.status", $"vehicle:{id}", b);
             });
             return Results.NoContent();
@@ -68,11 +98,23 @@ public static class Admin
         app.MapPost("shipments/{id:long}/resolve", (User me, long id, Resolution b, ShipmentService s) =>
             s.Resolve(me, id, b.Outcome, b.Note));
 
-        app.MapGet("shipments", (Db db) => db.Read(sql => sql.Rows(
+        // By number, words in the description, or the phone of anyone on it.
+        app.MapGet("shipments", (Db db, string q = "") => db.Read(sql => sql.Rows(
             """
             SELECT id, status, description, goods_price AS goodsPrice, fee, created_at AS createdAt
-            FROM shipments ORDER BY id DESC LIMIT 200
-            """)));
+            FROM shipments s WHERE @all OR s.id = @number OR s.description LIKE @like
+              OR EXISTS (SELECT 1 FROM users u WHERE u.id IN (s.buyer_id, s.seller_id, s.carrier_id) AND u.phone LIKE @phone)
+            ORDER BY s.id DESC LIMIT 200
+            """, new Search(q))));
+
+        app.MapGet("users", (Db db, string q = "") => db.Read(sql => sql.Rows(
+            """
+            SELECT u.id, u.phone, u.name, u.role, CAST(u.blocked AS SIGNED) AS blocked, u.created_at AS createdAt, c.status AS carrier,
+              (SELECT CAST(COALESCE(SUM(e.amount), 0) AS SIGNED) FROM ledger_entries e WHERE e.account = 'user' AND e.owner_id = u.id) AS balance
+            FROM users u LEFT JOIN carrier_profiles c ON c.user_id = u.id
+            WHERE u.phone LIKE '+%' AND (@all OR u.id = @number OR u.name LIKE @like OR u.phone LIKE @phone)
+            ORDER BY u.id DESC LIMIT 200
+            """, new Search(q)))).WithMetadata(adminOnly);
 
         // Totals to compare with the payment company's statement.
         app.MapGet("accounts", async (Db db, PaymentService payments) =>

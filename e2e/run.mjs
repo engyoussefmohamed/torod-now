@@ -27,6 +27,7 @@ const server = spawn('dotnet', [join(here, 'build/server/Torod.Api.dll')], {
     ...process.env, ASPNETCORE_ENVIRONMENT: 'Testing', ASPNETCORE_URLS: 'http://localhost:3100',
     ConnectionStrings__Db: 'Server=127.0.0.1;Port=3307;User ID=root;Database=torod_e2e',
     App__DevMode: 'true', App__Secret: 'e2e-secret-e2e-secret-e2e-secret-00', App__UploadDir: join(here, 'uploads'),
+    App__SupportPhone: '01000000099',
   },
 });
 await new Promise((ok, no) => {
@@ -229,6 +230,10 @@ try {
   await staff.shot('05-review');
   await staff.tap('وثّق الشخص');
   await staff.tap('وثّق العربية');
+  await carrier.see('شحنات قريبة');
+  await carrier.tap('جديد'); // the bell
+  await carrier.see('حسابك اتوثق');
+  await carrier.tap('رجوع');
 
   // 2% and 3 pounds on paying online: 25.40 for a deal of 1,120.
   await sql.query("REPLACE INTO torod_e2e.settings (name, value) VALUES ('service_fee_bps', 200), ('service_fee_fixed', 300)");
@@ -259,11 +264,24 @@ try {
     await buyer.tap('موافق');
     await buyer.see('بندور على ناقلين');
 
+    await carrier.see(what);
+    await carrier.shot('10-map');
     await carrier.tap(what);
     await carrier.tap('ابعت عرض سعر');
     await carrier.type('سعرك', '120');
     await carrier.shot('11-offer');
     await carrier.tap('ابعت العرض');
+    await carrier.see('عرضك 120');
+    if (!fromWallet) { // once is enough: take the offer back and send it again
+      await carrier.shot('11-my-offer');
+      await carrier.tap('اسحب العرض');
+      await carrier.see('العميل مش هيشوفه');
+      await carrier.tap('اسحب العرض');
+      await carrier.tap('ابعت عرض سعر');
+      await carrier.type('سعرك', '120');
+      await carrier.tap('ابعت العرض');
+      await carrier.see('عرضك 120');
+    }
     await buyer.see('وصلك 1 عرض');
     await buyer.shot('12-offers');
     await buyer.tap('أختار العرض ده');
@@ -355,12 +373,17 @@ try {
   await buyer.tap('مش هستلم');
   await buyer.tap('البضاعة غلط أو تالفة');
   await buyer.type('السبب', 'Broken door');
+  await buyer.photo('من الصور');
+  await buyer.see('شيل الصورة');
+  await buyer.shot('21-report');
   await buyer.tap('أكد الرفض');
   await buyer.see('بنراجع البلاغ');
   await buyer.shot('21-dispute');
   await staff.tap('البلاغات');
   await staff.tap('Broken door');
   await staff.see('القرار');
+  await staff.see('بلاغ من المشتري');
+  await staff.see('صورة البلاغ');
   await staff.shot('22-decide');
   await staff.tap('رجّع الفلوس للمشتري وبس');
   await staff.type('سبب القرار', 'Photos are clear');
@@ -370,6 +393,21 @@ try {
 
   step('accounts, settings, account deletion');
   await back(staff);
+  await staff.tap('المستخدمين');
+  await staff.type('دوّر بالاسم', 'Karim');
+  await staff.see('+201000000003');
+  await staff.shot('23-users');
+  await staff.tap('وقّفه');
+  await staff.see('هيتمنع من التطبيق');
+  await staff.tap('وقّفه');
+  await staff.see('موقوف');
+  await back(carrier); // an open page keeps showing what it had
+  await carrier.tap('محفظتي');
+  await carrier.see('الحساب موقوف');
+  await staff.tap('رجّعه');
+  await staff.see('هيقدر يدخل');
+  await staff.tap('رجّعه');
+  await staff.see('وقّفه');
   await staff.tap('الحسابات');
   await staff.see('دخل التطبيق');
   await staff.shot('23-accounts');
@@ -386,6 +424,7 @@ try {
   await sql.query(`INSERT INTO ledger_entries (txn_id, account, owner_id, amount)
     SELECT ?, 'user', id, -112000 FROM users WHERE phone = '+201000000002' UNION ALL SELECT ?, 'provider', NULL, 112000`, [out.insertId, out.insertId]);
   await buyer.tap('حسابي');
+  await buyer.see('تواصل مع الدعم');
   await buyer.shot('25-account');
   await buyer.tap('حذف الحساب');
   await buyer.tap('احذف حسابي');

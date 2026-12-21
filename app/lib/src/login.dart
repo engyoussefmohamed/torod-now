@@ -102,12 +102,33 @@ class LegalLinks extends StatefulWidget {
 }
 
 class _LegalLinksState extends State<LegalLinks> with ActionRunner {
+  String? _support;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        final number = await context.api.support();
+        if (mounted) setState(() => _support = number);
+      } on ApiException {
+        // The other links still work.
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     void open(String path) => run(() => device.open(context.api.url(path)));
     return Wrap(
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
+        if (_support case final number?)
+          TextButton.icon(
+            onPressed: () => run(() => device.open(Uri.https('wa.me', '/$number'))),
+            icon: const Icon(Icons.support_agent_outlined),
+            label: const Text('تواصل مع الدعم'),
+          ),
         TextButton(onPressed: () => open('/terms'), child: const Text('شروط الاستخدام')),
         TextButton(onPressed: () => open('/privacy'), child: const Text('سياسة الخصوصية')),
       ],

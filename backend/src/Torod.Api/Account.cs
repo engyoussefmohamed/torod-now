@@ -11,28 +11,21 @@ public static class Account
             return new { ok = true };
         }).AllowAnonymous();
 
-        app.MapDelete("/me", async (User me, Db db, AppConfig config, ILoggerFactory logs) =>
+        app.MapDelete("/me", async (User me, Db db, Cleanup cleanup) =>
         {
             var files = await db.Tx(sql => Remove(sql, me));
-            foreach (var id in files)
-            {
-                try
-                {
-                    File.Delete(Files.PathOf(config, id));
-                }
-                catch (IOException e)
-                {
-                    logs.CreateLogger("Account").LogError(e, "could not delete file {Id}", id);
-                }
-            }
+            foreach (var id in files) cleanup.DeleteFromDisk(id);
             return Results.NoContent();
         });
+
+        app.MapGet("/support", (AppConfig config) =>
+            new { whatsapp = config.SupportPhone == "" ? null : Check.Phone(config.SupportPhone)[1..] }).AllowAnonymous();
 
         app.MapGet("/privacy", () => Page("سياسة الخصوصية", """
             <h2>البيانات اللي بنجمعها</h2>
             <ul>
               <li>رقم الموبايل والاسم، عشان الدخول والتواصل بين أطراف الشحنة.</li>
-              <li>عناوين الشحنة وصورها ووصفها، عشان تنفيذ النقل.</li>
+              <li>عناوين الشحنة وصورها ووصفها، عشان تنفيذ النقل. وصور البلاغ لو بلّغت عن مشكلة.</li>
               <li>للناقلين: صورة البطاقة وصورة شخصية ورخصة العربية، للتوثيق بس.</li>
               <li>مكان الناقل وقت تنفيذ الشحنة والتطبيق مفتوح، ويظهر للبايع والمشتري.</li>
               <li>عمليات الدفع والسحب، ورقم المحفظة أو الحساب البنكي واسم صاحبه لو سحبت رصيدك. بيانات الكارت عند شركة الدفع، ومابتوصلناش.</li>
@@ -89,14 +82,6 @@ public static class Account
                 WHERE user_id = @Id AND status <> 'done' AND NOT (kind = 'payout' AND status = 'failed'))
             """, who);
         if (busy || await Ledger.Balance(sql, me.Id) != 0) throw new AppError("account_in_use");
-        var papers = await sql.All<string>(
-            """
-            SELECT id FROM files WHERE owner_id = @Id AND id IN (
-              SELECT id_front_file FROM carrier_profiles WHERE user_id = @Id
-              UNION SELECT id_back_file FROM carrier_profiles WHERE user_id = @Id
-              UNION SELECT selfie_file FROM carrier_profiles WHERE user_id = @Id
-              UNION SELECT licence_file FROM vehicles WHERE user_id = @Id)
-            """, who);
         await sql.Run(
             """
             DELETE FROM carrier_profiles WHERE user_id = @Id;
@@ -110,7 +95,10 @@ public static class Account
             UPDATE shipments SET counterparty_phone = NULL WHERE counterparty_phone = @Phone AND status IN @Finished;
             UPDATE users SET phone = @gone, name = '', role = 'user', blocked = TRUE WHERE id = @Id;
             """, who);
-        return papers;
+        // Papers, also refused ones that were replaced. Photos of shipments stay with the shipment.
+        var files = await sql.All<string>($"SELECT f.id FROM files f WHERE f.owner_id = @Id AND {Cleanup.Unused}", who);
+        await sql.Run("DELETE FROM files WHERE id IN @files", new { files });
+        return files;
     }
 
     /// <summary>Draft texts. A lawyer must review them, and the company's contact details added, before launch.</summary>

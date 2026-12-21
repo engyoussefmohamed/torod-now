@@ -46,6 +46,7 @@ public static class Auth
     public sealed record Start(string Phone);
     public sealed record Verify(string Phone, string Code);
     public sealed record Profile(string Name);
+    public sealed record Seen(long Id);
 
     public static string Sha256(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
@@ -113,5 +114,24 @@ public static class Auth
             SELECT id, shipment_id AS shipmentId, text, created_at AS at FROM notifications
             WHERE user_id = @Id ORDER BY id DESC LIMIT 50
             """, new { me.Id })));
+
+        app.MapGet("/notifications/unread", async (User me, Db db) => new
+        {
+            count = await db.Read(sql => sql.Value<int>(
+                """
+                SELECT COUNT(*) FROM notifications n JOIN users u ON u.id = n.user_id WHERE u.id = @Id AND n.id > u.notices_seen_id
+                """, new { me.Id })),
+        });
+
+        // Says which was the newest on screen, so one that arrives meanwhile stays new.
+        app.MapPost("/notifications/seen", async (User me, Seen body, Db db) =>
+        {
+            await db.Read(sql => sql.Run(
+                """
+                UPDATE users SET notices_seen_id = GREATEST(notices_seen_id,
+                  (SELECT COALESCE(MAX(id), 0) FROM notifications WHERE user_id = @Id AND id <= @last)) WHERE id = @Id
+                """, new { me.Id, last = body.Id }));
+            return Results.NoContent();
+        });
     }
 }

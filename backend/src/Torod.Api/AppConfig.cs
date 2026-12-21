@@ -23,6 +23,9 @@ public sealed class AppConfig
     /// <summary>When not empty, only these numbers can log in. For the first days with real money.</summary>
     public string[] AllowedPhones { get; init; } = [];
 
+    /// <summary>The support team's WhatsApp number. The app hides the button while it is empty.</summary>
+    public string SupportPhone { get; init; } = "";
+
     public string UploadDir { get; init; } = "uploads";
 
     /// <summary>Addresses of the admin site, e.g. https://admin.example.com</summary>
@@ -60,6 +63,7 @@ public sealed class AppConfig
         Must(PublicUrl == "" || Uri.IsWellFormedUriString(PublicUrl, UriKind.Absolute), "App:PublicUrl must be a full address");
         Must(!Live || PublicUrl.StartsWith("https://"), "App:PublicUrl must be https when App:Live is on");
         foreach (var phone in AllowedPhones) Check.Phone(phone);
+        if (SupportPhone != "") Check.Phone(SupportPhone);
 
         if (!FakeSms) Filled("SmsMisr", SmsMisr);
         if (FakePayments) return;

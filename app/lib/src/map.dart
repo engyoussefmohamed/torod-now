@@ -5,6 +5,9 @@ import 'package:torod_core/torod_core.dart';
 
 import 'device.dart';
 
+/// Something to press on the map, shown as a price tag.
+typedef MapTag = ({LatLng at, String label, VoidCallback onTap});
+
 const cairo = LatLng(30.0444, 31.2357);
 
 /// The public OpenStreetMap tiles are for development only. Release builds
@@ -19,7 +22,15 @@ extension PlacePoint on Place {
 }
 
 class TorodMap extends StatefulWidget {
-  const TorodMap({this.pickup, this.dropoff, this.carrier, this.me, this.onTap, super.key});
+  const TorodMap({
+    this.pickup,
+    this.dropoff,
+    this.carrier,
+    this.me,
+    this.tags = const [],
+    this.onTap,
+    super.key,
+  });
 
   final LatLng? pickup;
   final LatLng? dropoff;
@@ -27,6 +38,7 @@ class TorodMap extends StatefulWidget {
 
   /// Where this phone is. The map follows it when it changes.
   final LatLng? me;
+  final List<MapTag> tags;
   final ValueChanged<LatLng>? onTap;
 
   @override
@@ -67,15 +79,17 @@ class _TorodMapState extends State<TorodMap> {
   @override
   Widget build(BuildContext context) {
     final ends = _ends;
+    // Everything worth seeing when the map opens.
+    final all = widget.tags.isEmpty ? ends : [...ends, ?widget.me, for (final t in widget.tags) t.at];
     return FlutterMap(
       mapController: _controller,
       options: MapOptions(
         initialCenter: ends.firstOrNull ?? widget.me ?? cairo,
         initialZoom: ends.isEmpty && widget.me == null ? 11 : 15,
-        initialCameraFit: ends.length == 2 && ends.first != ends.last
+        initialCameraFit: all.length >= 2 && all.any((p) => p != all.first)
             ? CameraFit.coordinates(
-                coordinates: ends,
-                padding: const EdgeInsets.fromLTRB(48, 64, 48, 32),
+                coordinates: all,
+                padding: const EdgeInsets.fromLTRB(56, 64, 56, 40),
                 maxZoom: 15,
               )
             : null,
@@ -107,6 +121,13 @@ class _TorodMapState extends State<TorodMap> {
                   child: Semantics(label: 'مكانك'),
                 ),
               ),
+            for (final tag in widget.tags)
+              Marker(
+                point: tag.at,
+                width: 120,
+                height: 36,
+                child: Center(child: _Tag(tag)),
+              ),
             if (widget.carrier case final p?)
               Marker(
                 point: p,
@@ -123,6 +144,102 @@ class _TorodMapState extends State<TorodMap> {
       ],
     );
   }
+}
+
+class _Tag extends StatelessWidget {
+  const _Tag(this.tag);
+
+  final MapTag tag;
+
+  @override
+  Widget build(BuildContext context) => MergeSemantics(
+    child: Semantics(
+      button: true,
+      child: Material(
+        color: Brand.navy,
+        elevation: 3,
+        shape: const StadiumBorder(side: BorderSide(color: Colors.white, width: 2)),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: tag.onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Text(
+              tag.label,
+              maxLines: 1,
+              style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// The map on top, and a sheet below that can be pulled over it.
+class MapAndSheet extends StatelessWidget {
+  const MapAndSheet({required this.map, required this.onFindMe, required this.sheet, super.key});
+
+  static const _start = 0.5;
+
+  final Widget map;
+
+  /// Null while it is already looking.
+  final VoidCallback? onFindMe;
+  final Widget Function(ScrollController scroll) sheet;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, box) => Stack(
+        children: [
+          // Ends under the sheet, so the map's middle is the middle of what shows.
+          Positioned(top: 0, left: 0, right: 0, bottom: box.maxHeight * _start - 24, child: map),
+          PositionedDirectional(
+            end: 16,
+            bottom: box.maxHeight * _start + 8,
+            child: FloatingActionButton.small(
+              heroTag: null,
+              tooltip: 'مكاني',
+              backgroundColor: Colors.white,
+              foregroundColor: Brand.navy,
+              onPressed: onFindMe,
+              child: const Icon(Icons.my_location),
+            ),
+          ),
+          DraggableScrollableSheet(
+            initialChildSize: _start,
+            minChildSize: 0.3,
+            snap: true,
+            snapSizes: const [_start],
+            builder: (context, scroll) => DecoratedBox(
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+                boxShadow: [BoxShadow(color: Color(0x26000000), blurRadius: 16, offset: Offset(0, -2))],
+              ),
+              child: sheet(scroll),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The bar at the top of a sheet that says it can be pulled.
+class SheetHandle extends StatelessWidget {
+  const SheetHandle({super.key});
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: Container(
+      width: 40,
+      height: 4,
+      margin: const EdgeInsets.symmetric(vertical: 10),
+      decoration: BoxDecoration(color: Brand.line, borderRadius: BorderRadius.circular(2)),
+    ),
+  );
 }
 
 /// Drop a pin, then describe the place in words for the carrier.

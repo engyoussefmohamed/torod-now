@@ -8,8 +8,8 @@ public static class ShipmentEndpoints
     public sealed record PickUp(string Code, Guid Photo);
     public sealed record WithCode(string Code);
     public sealed record Point(double Lat, double Lng);
-    public sealed record Refusal(bool GoodsAreFine, string Reason);
-    public sealed record Report(string Reason);
+    public sealed record Refusal(bool GoodsAreFine, string Reason, Guid[]? Photos = null);
+    public sealed record Report(string Reason, Guid[]? Photos = null);
     public sealed record Rating(long To, int Stars, string? Comment = null);
 
     private static async Task<IResult> Done(Task work)
@@ -41,8 +41,8 @@ public static class ShipmentEndpoints
         one.MapPost("returned", (User me, long id, WithCode b, ShipmentService s) => s.ConfirmReturn(me, id, b.Code));
         one.MapPost("location", (User me, long id, Point b, ShipmentService s) => Done(s.Locate(me, id, b.Lat, b.Lng)));
         one.MapPost("cancel", (User me, long id, ShipmentService s) => Done(s.Cancel(me, id)));
-        one.MapPost("refuse", (User me, long id, Refusal b, ShipmentService s) => s.Refuse(me, id, b.GoodsAreFine, b.Reason));
-        one.MapPost("dispute", (User me, long id, Report b, ShipmentService s) => s.Dispute(me, id, b.Reason));
+        one.MapPost("refuse", (User me, long id, Refusal b, ShipmentService s) => s.Refuse(me, id, b.GoodsAreFine, b.Reason, b.Photos ?? []));
+        one.MapPost("dispute", (User me, long id, Report b, ShipmentService s) => s.Dispute(me, id, b.Reason, b.Photos ?? []));
         one.MapPost("ratings", (User me, long id, Rating b, ShipmentService s) => Done(s.Rate(me, id, b.To, b.Stars, b.Comment)));
         one.MapPost("pay", (User me, long id, PaymentService p) => p.Pay(me, id));
         one.MapPost("pay-from-wallet", (User me, long id, PaymentService p) => p.PayFromWallet(me, id));

@@ -12,8 +12,11 @@ Future<LatLng?> knownLocation() async {
     final permission = await Geolocator.checkPermission();
     if (permission != LocationPermission.always && permission != LocationPermission.whileInUse) return null;
     // Browsers have no last known position.
-    final at = (kIsWeb ? null : await Geolocator.getLastKnownPosition()) ??
-        await Geolocator.getCurrentPosition(locationSettings: const LocationSettings(timeLimit: Duration(seconds: 10)));
+    final at =
+        (kIsWeb ? null : await Geolocator.getLastKnownPosition()) ??
+        await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(timeLimit: Duration(seconds: 10)),
+        );
     return LatLng(at.latitude, at.longitude);
   } catch (_) {
     // Anything at all: this is only a nicer starting point for the map.

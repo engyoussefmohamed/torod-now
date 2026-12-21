@@ -44,6 +44,17 @@ public static class Migrations
           created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
         )
         """,
+        """
+        CREATE TABLE dispute_photos (
+          dispute_id BIGINT NOT NULL,
+          file_id CHAR(36) NOT NULL,
+          PRIMARY KEY (dispute_id, file_id), KEY (file_id),
+          FOREIGN KEY (dispute_id) REFERENCES disputes(id),
+          FOREIGN KEY (file_id) REFERENCES files(id)
+        )
+        """,
+        "ALTER TABLE users ADD notices_seen_id BIGINT NOT NULL DEFAULT 0",
+        "ALTER TABLE shipments ADD KEY (pickup_photo)",
     ];
 
     public static async Task Run(Sql sql)

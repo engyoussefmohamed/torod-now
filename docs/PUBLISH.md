@@ -11,6 +11,7 @@
 | مزود خرائط بحساب | خرائط OpenStreetMap العامة مش للاستخدام التجاري | `TILE_URL` |
 | حساب Google Play، وحساب Apple وجهاز Mac للآيفون | المتاجر | |
 | مراجعة محامي لصفحات الخصوصية والشروط، وبيانات الشركة | المتاجر بتطلبها | `Account.cs` |
+| رقم واتساب للدعم | الناس تلاقي حد يرد عليها | `App__SupportPhone` |
 | ملف اللوجو الأصلي | الحالي مؤقت | `core/lib/src/brand.dart` |
 
 ## 2. السيرفر
@@ -26,8 +27,10 @@ App__Secret=<نص عشوائي 32 حرف أو أكتر، ومايتغيرش>
 App__UploadDir=/var/lib/torod/uploads
 App__WebOrigins__0=https://admin.example.com
 App__TrustProxy=true
+App__SupportPhone=01xxxxxxxxx
 ```
 - مفاتيح الدفع والرسايل و`App__Live` و`App__PublicUrl`: في [PAYMENTS.md](PAYMENTS.md).
+- `SupportPhone`: رقم واتساب الدعم. لو فاضي، زرار "تواصل مع الدعم" مش هيظهر في التطبيق.
 - `TrustProxy` يتفعل بس لو السيرفر مش مفتوح للنت غير من الـ proxy.
 - يوزر MySQL مايبقاش root. أول تشغيل محتاج صلاحية إنشاء الجداول والـ triggers.
 - النسخ الاحتياطي يشمل القاعدة ومجلد الصور. جرب الاسترجاع قبل الإطلاق.

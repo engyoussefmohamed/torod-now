@@ -92,6 +92,11 @@ class Api {
   Future<void> logout() => send('POST', '/auth/logout');
   Future<void> deleteAccount() => send('DELETE', '/me');
   Future<List<Notice>> notices() => _list('/notifications', Notice.from);
+  Future<int> unreadNotices() async => ((await send('GET', '/notifications/unread')) as Json)['count'] as int;
+  Future<void> sawNotices(int newest) => send('POST', '/notifications/seen', {'id': newest});
+
+  /// The support team's WhatsApp number, if there is one.
+  Future<String?> support() async => ((await send('GET', '/support')) as Json)['whatsapp'] as String?;
 
   // Shipments
   Future<List<ShipmentSummary>> shipments() => _list('/shipments', ShipmentSummary.from);
@@ -112,9 +117,18 @@ class Api {
   Future<String> code(int id, {bool renew = false}) async =>
       ((await send(renew ? 'POST' : 'GET', '/shipments/$id/code')) as Json)['code'] as String;
   Future<void> cancel(int id) => send('POST', '/shipments/$id/cancel');
-  Future<void> refuse(int id, {required bool goodsAreFine, required String reason}) =>
-      send('POST', '/shipments/$id/refuse', {'goodsAreFine': goodsAreFine, 'reason': reason});
-  Future<void> dispute(int id, String reason) => send('POST', '/shipments/$id/dispute', {'reason': reason});
+  Future<void> refuse(
+    int id, {
+    required bool goodsAreFine,
+    required String reason,
+    List<String> photos = const [],
+  }) => send('POST', '/shipments/$id/refuse', {
+    'goodsAreFine': goodsAreFine,
+    'reason': reason,
+    'photos': photos,
+  });
+  Future<void> dispute(int id, String reason, List<String> photos) =>
+      send('POST', '/shipments/$id/dispute', {'reason': reason, 'photos': photos});
   Future<void> rate(int id, {required int to, required int stars}) =>
       send('POST', '/shipments/$id/ratings', {'to': to, 'stars': stars});
 

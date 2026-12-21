@@ -311,48 +311,63 @@ class _WorkState extends State<_Work> with ActionRunner {
         final active = mine.where((s) => !s.status.isFinished).toList();
         final done = mine.where((s) => s.status.isFinished).toList();
         final text = Theme.of(context).textTheme;
-        return PageBody(
-          onRefresh: refresh,
-          children: [
-            if (active.isNotEmpty) Text('مشاويرك دلوقتي', style: text.titleMedium?.bold),
-            for (final s in active) ShipmentCard(s, onTap: () => openShipment(context, s.id)),
-            Row(
-              children: [
-                Expanded(child: Text('شحنات قريبة', style: text.titleMedium?.bold)),
-                TextButton.icon(
-                  onPressed: _pickOnMap,
-                  icon: const Icon(Icons.map_outlined),
-                  label: const Text('غيّر المكان'),
-                ),
-              ],
+        final items = [
+          if (active.isNotEmpty) Text('مشاويرك دلوقتي', style: text.titleMedium?.bold),
+          for (final s in active) ShipmentCard(s, onTap: () => openShipment(context, s.id)),
+          Row(
+            children: [
+              Expanded(child: Text('شحنات قريبة', style: text.titleMedium?.bold)),
+              TextButton.icon(
+                onPressed: _pickOnMap,
+                icon: const Icon(Icons.map_outlined),
+                label: const Text('غيّر المكان'),
+              ),
+            ],
+          ),
+          if (at == null)
+            EmptyState(
+              icon: Icons.location_searching,
+              title: busy ? 'بنحدد مكانك' : 'محتاجين مكانك',
+              text: 'عشان نعرض الشحنات اللي حواليك.',
+              action: OutlinedButton(onPressed: busy ? null : _useMyLocation, child: const Text('حدد مكاني')),
+            )
+          else if (near.isEmpty)
+            const EmptyState(
+              icon: Icons.local_shipping_outlined,
+              title: 'مفيش شحنات قريبة دلوقتي',
+              text: 'سيب الصفحة مفتوحة، بتتحدث لوحدها.',
             ),
-            if (at == null)
-              EmptyState(
-                icon: Icons.location_searching,
-                title: busy ? 'بنحدد مكانك' : 'محتاجين مكانك',
-                text: 'عشان نعرض الشحنات اللي حواليك.',
-                action: OutlinedButton(
-                  onPressed: busy ? null : _useMyLocation,
-                  child: const Text('حدد مكاني'),
+          for (final s in near)
+            ShipmentCard(
+              s,
+              onTap: () => openShipment(context, s.id).then((_) => refresh()),
+              trailing: s.myPrice == null
+                  ? ToneChip(_distance(s.metres ?? 0), Tone.calm)
+                  : ToneChip('عرضك ${s.myPrice!.label}', Tone.good),
+            ),
+          if (done.isNotEmpty) Text('مشاوير خلصت', style: text.titleMedium?.bold),
+          for (final s in done) ShipmentCard(s, onTap: () => openShipment(context, s.id)),
+        ];
+        return MapAndSheet(
+          map: TorodMap(
+            me: at,
+            tags: [
+              for (final s in near)
+                (
+                  at: s.pickup.point,
+                  label: (s.myPrice ?? s.askedFee).label,
+                  onTap: () => openShipment(context, s.id).then((_) => refresh()),
                 ),
-              )
-            else if (near.isEmpty)
-              const EmptyState(
-                icon: Icons.local_shipping_outlined,
-                title: 'مفيش شحنات قريبة دلوقتي',
-                text: 'سيب الصفحة مفتوحة، بتتحدث لوحدها.',
-              ),
-            for (final s in near)
-              ShipmentCard(
-                s,
-                onTap: () => openShipment(context, s.id).then((_) => refresh()),
-                trailing: s.myPrice == null
-                    ? ToneChip(_distance(s.metres ?? 0), Tone.calm)
-                    : ToneChip('عرضك ${s.myPrice!.label}', Tone.good),
-              ),
-            if (done.isNotEmpty) Text('مشاوير خلصت', style: text.titleMedium?.bold),
-            for (final s in done) ShipmentCard(s, onTap: () => openShipment(context, s.id)),
-          ],
+            ],
+          ),
+          onFindMe: busy ? null : _useMyLocation,
+          sheet: (scroll) => ListView.separated(
+            controller: scroll,
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            itemCount: items.length + 1,
+            separatorBuilder: (_, i) => SizedBox(height: i == 0 ? 0 : 12),
+            itemBuilder: (_, i) => i == 0 ? const SheetHandle() : items[i - 1],
+          ),
         );
       },
     );
@@ -382,7 +397,9 @@ class _OfferSheet extends StatefulWidget {
 
 class _OfferSheetState extends State<_OfferSheet> with ActionRunner {
   static const _etas = [30, 60, 180, 360, 1440];
-  late final _price = TextEditingController(text: '${widget.shipment.askedFee.piastres ~/ 100}');
+  late final _price = TextEditingController(
+    text: (widget.shipment.myPrice ?? widget.shipment.askedFee).typed,
+  );
   int _eta = 60;
   String? _problem;
 

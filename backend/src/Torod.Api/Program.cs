@@ -29,6 +29,7 @@ else builder.Services.AddSingleton<IPaymentProvider>(_ => new PaymobProvider(con
 builder.Services.AddSingleton<Otp>();
 builder.Services.AddSingleton<ShipmentService>();
 builder.Services.AddSingleton<PaymentService>();
+builder.Services.AddSingleton<Cleanup>();
 if (config.Workers) builder.Services.AddHostedService<Workers>();
 
 builder.Services.Configure<RouteHandlerOptions>(o => o.ThrowOnBadRequest = true);
@@ -77,12 +78,13 @@ Admin.Map(app);
 await app.RunAsync();
 
 /// <summary>Deadlines and money transfers, in the background.</summary>
-internal sealed class Workers(ShipmentService shipments, PaymentService payments, AppConfig config, ILogger<Workers> log) : BackgroundService
+internal sealed class Workers(ShipmentService shipments, PaymentService payments, Cleanup cleanup, AppConfig config, ILogger<Workers> log) : BackgroundService
 {
     protected override Task ExecuteAsync(CancellationToken stop) => Task.WhenAll(
         Every(TimeSpan.FromSeconds(15), shipments.Sweep, stop),
         Every(TimeSpan.FromSeconds(5), payments.SendTransfers, stop),
         Every(TimeSpan.FromSeconds(10), payments.FindLostPayments, stop),
+        Every(TimeSpan.FromDays(1), cleanup.Run, stop),
         // Pretend payments have no one to compare with.
         config.FakePayments ? Task.CompletedTask : Every(TimeSpan.FromHours(1), payments.CheckYesterday, stop));
 

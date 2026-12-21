@@ -18,6 +18,12 @@ class Money {
     return Money(int.parse(match[1]!) * 100 + int.parse(rest));
   }
 
+  /// As it would be typed into a field.
+  String get typed {
+    final rest = piastres % 100;
+    return '${piastres ~/ 100}${rest == 0 ? '' : '.${rest.toString().padLeft(2, '0')}'}';
+  }
+
   String get label {
     final pounds = (piastres.abs() ~/ 100).toString().replaceAllMapped(
       RegExp(r'(\d)(?=(\d{3})+$)'),
@@ -227,8 +233,10 @@ class ShipmentSummary {
   final DateTime createdAt;
   final Set<Role> myRoles;
 
-  /// Only in the nearby list: distance to the pickup, and my offer if I made one.
+  /// Only in the nearby list: distance to the pickup.
   final int? metres;
+
+  /// My offer, while the shipment is open and I made one.
   final Money? myPrice;
 
   bool get isSale => goodsPrice.piastres > 0;
@@ -286,6 +294,23 @@ class ShipmentEvent {
   final DateTime at;
 }
 
+/// A problem someone reported, with their photos of it.
+@immutable
+class Report {
+  Report.from(Json j)
+    : reason = j['reason'] as String,
+      openedBy = j['openedBy'] as int?,
+      photos = (j['photos'] as List).cast<String>(),
+      at = _time(j['at'])!;
+
+  final String reason;
+
+  /// Null when the system opened it because time ran out.
+  final int? openedBy;
+  final List<String> photos;
+  final DateTime at;
+}
+
 @immutable
 class Shipment extends ShipmentSummary {
   Shipment.from(super.j)
@@ -305,6 +330,7 @@ class Shipment extends ShipmentSummary {
               lat: ((j['carrierAt'] as Json)['lat'] as num).toDouble(),
               lng: ((j['carrierAt'] as Json)['lng'] as num).toDouble(),
             ),
+      reports = [for (final r in j['reports'] as List? ?? const []) Report.from(r as Json)],
       events = [for (final e in j['events'] as List? ?? const []) ShipmentEvent.from(e as Json)],
       super.from();
 
@@ -323,6 +349,7 @@ class Shipment extends ShipmentSummary {
   final DateTime? deliverBefore;
   final String? pickupPhoto;
   final ({double lat, double lng})? carrierAt;
+  final List<Report> reports;
   final List<ShipmentEvent> events;
 
   /// Paid, and still on the way.
@@ -478,10 +505,12 @@ class Wallet {
 @immutable
 class Notice {
   Notice.from(Json j)
-    : shipmentId = j['shipmentId'] as int?,
+    : id = j['id'] as int,
+      shipmentId = j['shipmentId'] as int?,
       text = j['text'] as String,
       at = _time(j['at'])!;
 
+  final int id;
   final int? shipmentId;
   final String text;
   final DateTime at;

@@ -181,6 +181,7 @@ class _ShellState extends State<_Shell> {
       ('البلاغات', Icons.gavel_outlined, const DisputesPage()),
       ('الشحنات', Icons.inventory_2_outlined, const ShipmentsPage()),
       if (widget.me.isAdmin) ...[
+        ('المستخدمين', Icons.group_outlined, UsersPage(widget.me)),
         ('الحسابات', Icons.account_balance_outlined, const AccountsPage()),
         ('الإعدادات', Icons.tune, const SettingsPage()),
       ],

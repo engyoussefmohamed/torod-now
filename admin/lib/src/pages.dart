@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:torod_core/torod_core.dart';
 
@@ -161,7 +163,7 @@ class DisputesPage extends StatelessWidget {
                     ? const ToneChip('محتاج قرار', Tone.bad)
                     : const ToneChip('اتقفل', Tone.good),
                 onTap: () async {
-                  await openReview(context, row['shipmentId'] as int, reason: row['reason'] as String);
+                  await openReview(context, row['shipmentId'] as int);
                   await refresh();
                 },
               ),
@@ -172,14 +174,211 @@ class DisputesPage extends StatelessWidget {
   }
 }
 
+String _who(Shipment s, int? id) => id == null
+    ? 'النظام'
+    : id == s.buyer?.id
+    ? 'المشتري'
+    : id == s.seller?.id
+    ? 'البايع'
+    : 'الناقل';
+
+/// A search box over a list that asks the server for what was typed.
+class _Searchable extends StatefulWidget {
+  const _Searchable({required this.hint, required this.builder});
+
+  final String hint;
+  final Widget Function(String query) builder;
+
+  @override
+  State<_Searchable> createState() => _SearchableState();
+}
+
+class _SearchableState extends State<_Searchable> {
+  final _text = TextEditingController();
+  Timer? _pause;
+  String _query = '';
+
+  @override
+  void dispose() {
+    _pause?.cancel();
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _typed(String text) {
+    _pause?.cancel();
+    _pause = Timer(const Duration(milliseconds: 400), () => setState(() => _query = text.trim()));
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+        child: TextField(
+          controller: _text,
+          maxLength: 100,
+          onChanged: _typed,
+          decoration: InputDecoration(
+            labelText: widget.hint,
+            prefixIcon: const Icon(Icons.search),
+            counterText: '',
+          ),
+        ),
+      ),
+      Expanded(
+        child: KeyedSubtree(key: ValueKey(_query), child: widget.builder(Uri.encodeQueryComponent(_query))),
+      ),
+    ],
+  );
+}
+
+class UsersPage extends StatelessWidget {
+  const UsersPage(this.me, {super.key});
+
+  final Me me;
+
+  @override
+  Widget build(BuildContext context) {
+    final api = context.api;
+    return _Searchable(
+      hint: 'دوّر بالاسم أو رقم الموبايل',
+      builder: (query) => Live<List<Json>>(
+        load: () async => _rows(await api.send('GET', '/admin/users?q=$query')),
+        every: const Duration(seconds: 20),
+        builder: (context, rows, refresh) => PageBody(
+          onRefresh: refresh,
+          children: [
+            if (rows.isEmpty)
+              const EmptyState(
+                icon: Icons.person_search_outlined,
+                title: 'مفيش حد',
+                text: 'جرب رقم أو اسم تاني.',
+              ),
+            for (final row in rows)
+              _UserCard(key: ValueKey(row['id']), row: row, isMe: row['id'] == me.id, refresh: refresh),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+const _roles = {'user': 'مستخدم', 'staff': 'موظف', 'admin': 'أدمن'};
+
+class _UserCard extends StatefulWidget {
+  const _UserCard({required this.row, required this.isMe, required this.refresh, super.key});
+
+  final Json row;
+  final bool isMe;
+  final Future<void> Function() refresh;
+
+  @override
+  State<_UserCard> createState() => _UserCardState();
+}
+
+class _UserCardState extends State<_UserCard> with ActionRunner {
+  Future<void> _change(
+    Json change, {
+    required String title,
+    required String text,
+    required String yes,
+  }) async {
+    final api = context.api;
+    if (!await confirm(context, title: title, text: text, yes: yes)) return;
+    await run(() => api.send('PATCH', '/admin/users/${widget.row['id']}', change));
+    await widget.refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final row = widget.row;
+    final name = (row['name'] as String).isEmpty ? 'من غير اسم' : row['name'] as String;
+    final blocked = row['blocked'] == 1;
+    final role = row['role'] as String;
+    final carrier = row['carrier'] as String?;
+    return SectionCard(
+      children: [
+        Row(
+          spacing: 8,
+          children: [
+            Expanded(
+              child: Text(
+                '$name · \u200E${row['phone']}',
+                style: Theme.of(context).textTheme.titleMedium?.bold,
+              ),
+            ),
+            if (role != 'user') ToneChip(_roles[role]!, Tone.held),
+            if (blocked) const ToneChip('موقوف', Tone.bad),
+          ],
+        ),
+        InfoRow('الرصيد', Money(row['balance'] as int).label),
+        if (carrier != null) InfoRow('ناقل', ReviewStatus.values.byName(carrier).label),
+        InfoRow('رقم المستخدم', '${row['id']}'),
+        if (!widget.isMe)
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(minimumSize: const Size(96, 44)),
+                onPressed: busy
+                    ? null
+                    : () => _change(
+                        {'blocked': !blocked},
+                        title: blocked ? 'ترجّع $name؟' : 'توقف $name؟',
+                        text: blocked
+                            ? 'هيقدر يدخل ويستخدم التطبيق تاني.'
+                            : 'هيتمنع من التطبيق فورًا، حتى من سحب رصيده. شحناته الشغالة هتفضل زي ما هي.',
+                        yes: blocked ? 'رجّعه' : 'وقّفه',
+                      ),
+                child: Text(blocked ? 'رجّعه' : 'وقّفه'),
+              ),
+              for (final MapEntry(:key, :value) in _roles.entries)
+                if (key != role)
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(minimumSize: const Size(96, 44)),
+                    onPressed: busy
+                        ? null
+                        : () => _change(
+                            {'role': key},
+                            title: '$name يبقى $value؟',
+                            text: switch (key) {
+                              'staff' => 'هيشوف أوراق الناقلين وأرقام الناس، وهيحكم في البلاغات.',
+                              'admin' => 'هيقدر يعمل كل حاجة زيك: الفلوس والإعدادات والصلاحيات.',
+                              _ => 'مش هيقدر يدخل لوحة الإدارة.',
+                            },
+                            yes: 'تأكيد',
+                          ),
+                    child: Text('خليه $value'),
+                  ),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
 class ShipmentsPage extends StatelessWidget {
   const ShipmentsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) => _Searchable(
+    hint: 'دوّر برقم الشحنة أو الوصف أو موبايل أي طرف',
+    builder: (query) => _ShipmentList(query),
+  );
+}
+
+class _ShipmentList extends StatelessWidget {
+  const _ShipmentList(this.query);
+
+  final String query;
 
   @override
   Widget build(BuildContext context) {
     final api = context.api;
     return Live<List<Json>>(
-      load: () async => _rows(await api.send('GET', '/admin/shipments')),
+      load: () async => _rows(await api.send('GET', '/admin/shipments?q=$query')),
       every: const Duration(seconds: 20),
       builder: (context, rows, refresh) => PageBody(
         onRefresh: refresh,
@@ -188,7 +387,7 @@ class ShipmentsPage extends StatelessWidget {
             const EmptyState(
               icon: Icons.inventory_2_outlined,
               title: 'مفيش شحنات',
-              text: 'أول شحنة هتظهر هنا.',
+              text: 'لو بتدوّر، جرب رقم أو كلمة تانية.',
             ),
           for (final row in rows)
             Builder(
@@ -213,15 +412,14 @@ class ShipmentsPage extends StatelessWidget {
   }
 }
 
-Future<void> openReview(BuildContext context, int id, {String? reason}) =>
-    Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ReviewPage(id, reason: reason)));
+Future<void> openReview(BuildContext context, int id) =>
+    Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ReviewPage(id)));
 
 /// Everything staff need to judge one shipment.
 class ReviewPage extends StatelessWidget {
-  const ReviewPage(this.id, {this.reason, super.key});
+  const ReviewPage(this.id, {super.key});
 
   final int id;
-  final String? reason;
 
   @override
   Widget build(BuildContext context) {
@@ -233,7 +431,7 @@ class ReviewPage extends StatelessWidget {
           constraints: const BoxConstraints(maxWidth: 960),
           child: Live<Shipment>(
             load: () => api.shipment(id),
-            builder: (context, s, refresh) => _Review(shipment: s, reason: reason, refresh: refresh),
+            builder: (context, s, refresh) => _Review(shipment: s, refresh: refresh),
           ),
         ),
       ),
@@ -242,10 +440,9 @@ class ReviewPage extends StatelessWidget {
 }
 
 class _Review extends StatefulWidget {
-  const _Review({required this.shipment, required this.reason, required this.refresh});
+  const _Review({required this.shipment, required this.refresh});
 
   final Shipment shipment;
-  final String? reason;
   final Future<void> Function() refresh;
 
   @override
@@ -284,7 +481,17 @@ class _ReviewState extends State<_Review> with ActionRunner {
       onRefresh: widget.refresh,
       children: [
         Align(alignment: AlignmentDirectional.centerStart, child: ToneChip(s.status.label, s.status.tone)),
-        if (widget.reason case final reason?) NoteBox(reason, title: 'البلاغ', tone: Tone.bad),
+        for (final r in s.reports) ...[
+          NoteBox(r.reason, title: 'بلاغ من ${_who(s, r.openedBy)} · ${timeLabel(r.at)}', tone: Tone.bad),
+          if (r.photos.isEmpty)
+            const Text('من غير صور.')
+          else
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [for (final id in r.photos) ServerImage(id, size: 140, label: 'صورة البلاغ')],
+            ),
+        ],
         if (s.status == ShipmentStatus.disputed && deal != null) ...[
           Text('القرار', style: Theme.of(context).textTheme.titleMedium?.bold),
           choice(
