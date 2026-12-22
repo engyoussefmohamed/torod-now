@@ -25,7 +25,7 @@ class CarryTab extends StatelessWidget {
       load: context.api.carrier,
       every: const Duration(seconds: 20),
       builder: (context, account, refresh) =>
-          account.canWork ? const _Work() : _Review(account: account, refresh: refresh),
+          account.canWork ? _Work(account) : _Review(account: account, refresh: refresh),
     );
   }
 }
@@ -336,7 +336,9 @@ class _AddVehiclePageState extends State<AddVehiclePage> with ActionRunner {
 }
 
 class _Work extends StatefulWidget {
-  const _Work();
+  const _Work(this.account);
+
+  final CarrierAccount account;
 
   @override
   State<_Work> createState() => _WorkState();
@@ -345,6 +347,26 @@ class _Work extends StatefulWidget {
 class _WorkState extends State<_Work> with ActionRunner {
   LatLng? _at;
   bool _asked = false;
+
+  /// Off: no nearby shipments and no alerts, like going offline in a taxi app.
+  bool _online = true;
+
+  /// Only shipments asking for one of my approved vehicles.
+  bool _mine = false;
+
+  /// Nearby shipments already shown, so only new ones ring.
+  Set<int>? _known;
+
+  @override
+  void initState() {
+    super.initState();
+    Prefs.flag('carrier_online').then((on) {
+      if (on != null && mounted) setState(() => _online = on);
+    });
+    Prefs.flag('carrier_my_vehicles').then((on) {
+      if (on != null && mounted) setState(() => _mine = on);
+    });
+  }
 
   @override
   void didChangeDependencies() {
@@ -369,54 +391,112 @@ class _WorkState extends State<_Work> with ActionRunner {
     if (place != null && mounted) setState(() => _at = place.point);
   }
 
+  void _setOnline(bool on) {
+    setState(() {
+      _online = on;
+      _known = null;
+    });
+    Prefs.setFlag('carrier_online', on: on);
+  }
+
+  void _setMine(bool on) {
+    setState(() => _mine = on);
+    Prefs.setFlag('carrier_my_vehicles', on: on);
+  }
+
+  Set<VehicleKind> get _myKinds => {
+    for (final v in widget.account.vehicles)
+      if (v.status == ReviewStatus.approved) v.kind,
+  };
+
+  /// Rings and buzzes for shipments that weren't there on the last look.
+  void _ring(List<ShipmentSummary> near) {
+    final ids = {for (final s in near) s.id};
+    final known = _known;
+    _known = ids;
+    if (known == null || ids.difference(known).isEmpty || !mounted) return;
+    SystemSound.play(SystemSoundType.alert);
+    HapticFeedback.heavyImpact();
+    say('فيه شحنة جديدة قريبة منك.');
+  }
+
   @override
   Widget build(BuildContext context) {
     final at = _at;
     final api = context.api;
+    final online = _online;
     return Live<(List<ShipmentSummary>, List<ShipmentSummary>)>(
-      key: ValueKey(at),
+      key: ValueKey((at, online)),
       load: () async {
         final mine = (await api.shipments()).where((s) => s.myRoles.contains(Role.carrier)).toList();
-        return (mine, at == null ? const <ShipmentSummary>[] : await api.nearby(at.latitude, at.longitude));
+        final near = at == null || !online
+            ? const <ShipmentSummary>[]
+            : await api.nearby(at.latitude, at.longitude);
+        if (online && at != null) _ring(near);
+        return (mine, near);
       },
       builder: (context, value, refresh) {
-        final (mine, near) = value;
+        final (mine, all) = value;
+        final kinds = _myKinds;
+        final near = _mine ? all.where((s) => kinds.contains(s.vehicle)).toList() : all;
         final active = mine.where((s) => !s.status.isFinished).toList();
         final done = mine.where((s) => s.status.isFinished).toList();
         final text = Theme.of(context).textTheme;
         final items = [
+          _OnlineSwitch(online: online, onChanged: _setOnline),
           if (active.isNotEmpty) Text('مشاويرك دلوقتي', style: text.titleMedium?.bold),
           for (final s in active) ShipmentCard(s, live: true, onTap: () => openShipment(context, s.id)),
-          Row(
-            children: [
-              Expanded(child: Text('شحنات قريبة', style: text.titleLarge)),
-              TextButton.icon(
-                onPressed: _pickOnMap,
-                icon: const Icon(Icons.map_outlined),
-                label: const Text('غيّر المكان'),
-              ),
-            ],
-          ),
-          if (at == null)
-            EmptyState(
-              icon: Icons.location_searching,
-              title: busy ? 'بنحدد مكانك' : 'محتاجين مكانك',
-              text: 'عشان نعرض الشحنات اللي حواليك.',
-              action: OutlinedButton(onPressed: busy ? null : _useMyLocation, child: const Text('حدد مكاني')),
-            )
-          else if (near.isEmpty)
-            const EmptyState(
-              icon: Icons.local_shipping_outlined,
-              title: 'مفيش شحنات قريبة دلوقتي',
-              text: 'سيب الصفحة مفتوحة، بتتحدث لوحدها.',
+          if (online) ...[
+            Row(
+              children: [
+                Expanded(child: Text('شحنات قريبة', style: text.titleLarge)),
+                TextButton.icon(
+                  onPressed: _pickOnMap,
+                  icon: const Icon(Icons.map_outlined),
+                  label: const Text('غيّر المكان'),
+                ),
+              ],
             ),
-          for (final s in near)
-            ShipmentCard(
-              s,
-              onTap: () => openShipment(context, s.id).then((_) => refresh()),
-              trailing: s.myPrice == null
-                  ? ToneChip(_distance(s.metres ?? 0), Tone.calm, icon: Icons.near_me_outlined)
-                  : ToneChip('عرضك ${s.myPrice!.label}', Tone.good, icon: Icons.check_rounded),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: FilterChip(
+                avatar: Icon(Icons.tune_rounded, size: 18, color: _mine ? Colors.white : Brand.navy),
+                label: const Text('اللي تناسب عربيتي بس'),
+                selected: _mine,
+                onSelected: _setMine,
+              ),
+            ),
+            if (at == null)
+              EmptyState(
+                icon: Icons.location_searching,
+                title: busy ? 'بنحدد مكانك' : 'محتاجين مكانك',
+                text: 'عشان نعرض الشحنات اللي حواليك.',
+                action: OutlinedButton(
+                  onPressed: busy ? null : _useMyLocation,
+                  child: const Text('حدد مكاني'),
+                ),
+              )
+            else if (near.isEmpty)
+              EmptyState(
+                icon: Icons.local_shipping_outlined,
+                title: 'مفيش شحنات قريبة دلوقتي',
+                text: all.isEmpty
+                    ? 'سيب الصفحة مفتوحة، بتتحدث لوحدها وهننبهك بصوت.'
+                    : 'فيه ${all.length} شحنة لعربيات تانية. شيل الفلتر عشان تشوفها.',
+              ),
+            for (final s in near)
+              ShipmentCard(
+                s,
+                onTap: () => openShipment(context, s.id).then((_) => refresh()),
+                trailing: s.myPrice == null
+                    ? ToneChip(_distance(s.metres ?? 0), Tone.calm, icon: Icons.near_me_outlined)
+                    : ToneChip('عرضك ${s.myPrice!.label}', Tone.good, icon: Icons.check_rounded),
+              ),
+          ] else
+            const EmptyState(
+              icon: Icons.bedtime_outlined,
+              title: 'إنت مش شغال دلوقتي',
+              text: 'مش هتشوف شحنات جديدة ومش هنبهك. شغّل نفسك لما تكون جاهز.',
             ),
           if (done.isNotEmpty) Text('مشاوير خلصت', style: text.titleMedium?.bold),
           for (final s in done) ShipmentCard(s, onTap: () => openShipment(context, s.id)),
@@ -448,6 +528,42 @@ class _WorkState extends State<_Work> with ActionRunner {
 
   String _distance(int metres) =>
       metres < 1000 ? 'على بعد $metres متر' : 'على بعد ${(metres / 1000).toStringAsFixed(1)} كم';
+}
+
+/// Working or not, as a big switch at the top of the sheet.
+class _OnlineSwitch extends StatelessWidget {
+  const _OnlineSwitch({required this.online, required this.onChanged});
+
+  final bool online;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final (ink, ground) = online ? Brand.good : (Brand.muted, Brand.ground);
+    return Material(
+      color: ground,
+      borderRadius: BorderRadius.circular(Brand.radius + 2),
+      clipBehavior: Clip.antiAlias,
+      child: SwitchListTile(
+        value: online,
+        onChanged: onChanged,
+        activeThumbColor: Colors.white,
+        activeTrackColor: Brand.good.$1,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+        secondary: Container(
+          width: 12,
+          height: 12,
+          decoration: BoxDecoration(color: online ? Brand.good.$1 : Brand.muted, shape: BoxShape.circle),
+        ),
+        title: Text(online ? 'شغال دلوقتي' : 'مش شغال', style: text.titleMedium?.bold.copyWith(color: ink)),
+        subtitle: Text(
+          online ? 'بتشوف الشحنات القريبة وبننبهك بالجديد' : 'شغّل عشان تشوف الشحنات القريبة',
+          style: text.bodySmall?.copyWith(color: ink),
+        ),
+      ),
+    );
+  }
 }
 
 /// True when an offer was sent.

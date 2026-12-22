@@ -125,3 +125,26 @@ class SessionScope extends InheritedNotifier<Session> {
 extension ApiOf on BuildContext {
   Api get api => SessionScope.of(this).api;
 }
+
+/// Small yes/no choices kept on this phone, like whether a carrier is working now.
+abstract final class Prefs {
+  static const _storage = FlutterSecureStorage();
+
+  /// Null when it was never set, or can't be read.
+  static Future<bool?> flag(String name) async {
+    try {
+      final value = await _storage.read(key: 'flag:$name');
+      return value == null ? null : value == '1';
+    } on Exception {
+      return null;
+    }
+  }
+
+  static Future<void> setFlag(String name, {required bool on}) async {
+    try {
+      await _storage.write(key: 'flag:$name', value: on ? '1' : '0');
+    } on Exception {
+      // Asked again next time; nothing breaks.
+    }
+  }
+}

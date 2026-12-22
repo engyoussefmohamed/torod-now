@@ -337,6 +337,11 @@ try {
   await carrier.see('شحنات قريبة');
   await carrier.see('مفيش شحنات قريبة');
   await carrier.shot('10-nearby');
+  await carrier.tap('شغال دلوقتي'); // going offline hides nearby shipments
+  await carrier.see('إنت مش شغال دلوقتي');
+  await carrier.shot('10-offline');
+  await carrier.tap('مش شغال');
+  await carrier.see('مفيش شحنات قريبة');
   await newDeal('Fridge 12 ft');
   await buyer.shot('16-inspect');
   await buyer.tap('عاينت، اعرض كود الاستلام');
