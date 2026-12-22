@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:torod_core/torod_core.dart';
 
 import 'src/home.dart';
+import 'src/intro.dart';
 import 'src/login.dart';
 
 /// Release builds must pass the real server: --dart-define=API_URL=https://...
@@ -62,6 +63,22 @@ class _Gate extends StatefulWidget {
 class _GateState extends State<_Gate> {
   bool _wasIn = false;
 
+  /// Null until read from the phone.
+  bool? _introSeen;
+
+  @override
+  void initState() {
+    super.initState();
+    Prefs.flag('intro_seen').then((seen) {
+      if (mounted) setState(() => _introSeen = seen ?? false);
+    });
+  }
+
+  void _introDone() {
+    Prefs.setFlag('intro_seen', on: true);
+    setState(() => _introSeen = true);
+  }
+
   @override
   Widget build(BuildContext context) {
     final session = SessionScope.watch(context);
@@ -73,7 +90,7 @@ class _GateState extends State<_Gate> {
       });
     }
     _wasIn = me != null;
-    if (session.loading) {
+    if (session.loading || _introSeen == null) {
       return Scaffold(
         backgroundColor: Colors.white,
         body: Center(
@@ -120,7 +137,7 @@ class _GateState extends State<_Gate> {
         ),
       );
     }
-    if (me == null) return const LoginPage();
+    if (me == null) return _introSeen! ? const LoginPage() : IntroPage(onDone: _introDone);
     return me.name.isEmpty ? const NamePage() : const HomePage();
   }
 }

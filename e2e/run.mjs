@@ -202,7 +202,15 @@ try {
     Person.open('carrier', 'http://localhost:5101/', phone), Person.open('staff', 'http://localhost:5102/', { width: 1200, height: 850 }),
   ]);
 
-  step('everyone logs in');
+  step('the intro, then everyone logs in');
+  await seller.see('ابعت أي حاجة لأي مكان');
+  await seller.shot('00-intro-1');
+  await seller.tap('التالي');
+  await seller.see('فلوسك محجوزة لحد ما تستلم');
+  await seller.shot('00-intro-2');
+  await seller.tap('التالي');
+  await seller.tap('ابدأ');
+  for (const p of [buyer, carrier]) await p.tap('تخطي');
   await seller.see('رقم الموبايل');
   await seller.shot('01-login');
   await sql.query(`INSERT INTO torod_e2e.users (phone, name, role) VALUES ('+201000000009', 'Staff', 'admin')`);
