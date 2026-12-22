@@ -46,38 +46,54 @@ class _AccountTabState extends State<AccountTab> with ActionRunner {
   Widget build(BuildContext context) {
     final me = SessionScope.watch(context).me;
     if (me == null) return const SizedBox.shrink();
+    final text = Theme.of(context).textTheme;
     return PageBody(
       children: [
-        SectionCard(
-          children: [
-            InfoRow('الاسم', me.name),
-            InfoRow('الموبايل', '\u200E${me.phone}'),
-            OutlinedButton(onPressed: busy ? null : _rename, child: const Text('غيّر الاسم')),
-          ],
-        ),
         Card(
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            children: [
-              ListTile(
-                leading: const Icon(Icons.local_shipping_outlined),
-                title: const Text('ضيف عربية'),
-                onTap: () =>
-                    Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const AddVehiclePage())),
-              ),
-              ListTile(
-                leading: const Icon(Icons.logout),
-                title: const Text('تسجيل الخروج'),
-                onTap: busy ? null : _logOut,
-              ),
-              ListTile(
-                leading: Icon(Icons.delete_outline, color: Brand.bad.$1),
-                title: Text('حذف الحساب', style: TextStyle(color: Brand.bad.$1)),
-                onTap: busy ? null : _delete,
-              ),
-            ],
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Row(
+              spacing: 14,
+              children: [
+                Avatar(me.name, size: 60),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 2,
+                    children: [
+                      Text(me.name, style: text.titleLarge),
+                      Text('\u200E${me.phone}', style: text.bodyLarge?.muted),
+                    ],
+                  ),
+                ),
+                IconButton.filledTonal(
+                  tooltip: 'غيّر الاسم',
+                  style: IconButton.styleFrom(backgroundColor: Brand.calm.$2, foregroundColor: Brand.navy),
+                  onPressed: busy ? null : _rename,
+                  icon: const Icon(Icons.edit_outlined),
+                ),
+              ],
+            ),
           ),
         ),
+        ListGroup(title: 'النقل', [
+          ActionTile(
+            icon: Icons.local_shipping_outlined,
+            title: 'ضيف عربية',
+            subtitle: 'عربية أو موتوسيكل تنقل بيه',
+            onTap: () =>
+                Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const AddVehiclePage())),
+          ),
+        ]),
+        ListGroup(title: 'الحساب', [
+          ActionTile(icon: Icons.logout_rounded, title: 'تسجيل الخروج', onTap: busy ? null : _logOut),
+          ActionTile(
+            icon: Icons.delete_outline_rounded,
+            title: 'حذف الحساب',
+            tone: Tone.bad,
+            onTap: busy ? null : _delete,
+          ),
+        ]),
         const LegalLinks(),
       ],
     );
@@ -107,17 +123,20 @@ class NoticesPage extends StatelessWidget {
                 title: 'مفيش إشعارات',
                 text: 'أي جديد في شحناتك هيظهر هنا.',
               ),
-            for (final n in notices)
-              Card(
-                clipBehavior: Clip.antiAlias,
-                child: ListTile(
-                  title: Text(n.text),
-                  subtitle: Text(
-                    n.shipmentId == null ? timeLabel(n.at) : 'شحنة رقم ${n.shipmentId} · ${timeLabel(n.at)}',
+            if (notices.isNotEmpty)
+              ListGroup([
+                for (final n in notices)
+                  ActionTile(
+                    icon: n.shipmentId == null
+                        ? Icons.notifications_none_rounded
+                        : Icons.inventory_2_outlined,
+                    title: n.text,
+                    subtitle: n.shipmentId == null
+                        ? timeLabel(n.at)
+                        : 'شحنة رقم ${n.shipmentId} · ${timeLabel(n.at)}',
+                    onTap: n.shipmentId == null ? null : () => openShipment(context, n.shipmentId!),
                   ),
-                  onTap: n.shipmentId == null ? null : () => openShipment(context, n.shipmentId!),
-                ),
-              ),
+              ]),
           ],
         ),
       ),

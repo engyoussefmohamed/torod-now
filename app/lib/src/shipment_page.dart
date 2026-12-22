@@ -6,6 +6,7 @@ import 'package:torod_core/torod_core.dart';
 import 'carrier.dart';
 import 'device.dart' as device;
 import 'home.dart';
+import 'icons.dart';
 import 'map.dart';
 import 'pay.dart';
 import 'tracking.dart';
@@ -467,10 +468,28 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
     ShipmentStatus.returning,
   }.contains(s.status);
 
+  void _openMap() {
+    final at = s.carrierAt;
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: Text('شحنة رقم ${s.id}')),
+          body: TorodMap(
+            pickup: s.pickup.point,
+            dropoff: s.dropoff.point,
+            carrier: at == null ? null : LatLng(at.lat, at.lng),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final now = _now;
-    final map = s.carrierAt;
+    final at = s.carrierAt;
+    final text = Theme.of(context).textTheme;
     final people = [
       if (s.buyer case final p?) ('المشتري', p),
       if (s.seller case final p? when s.isSale) ('البايع', p),
@@ -480,75 +499,102 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
     final toRate = s.status == ShipmentStatus.delivered || s.status == ShipmentStatus.returned
         ? people.where((p) => p.$2.id != myId && !s.ratedByMe.contains(p.$2.id)).toList()
         : const <(String, Party)>[];
+    final searching = s.status == ShipmentStatus.open && (s.iAmBuyer || s.iAmSeller) && widget.offers.isEmpty;
+    final tone = s.carrierIsLate && s.status == ShipmentStatus.funded ? Tone.bad : s.status.tone;
 
-    return PageBody(
-      onRefresh: widget.refresh,
-      actions: now.actions,
-      children: [
-        Align(alignment: AlignmentDirectional.centerStart, child: ToneChip(s.status.label, s.status.tone)),
-        NoteBox(now.text, title: now.title, tone: s.status.tone),
-        if (_code case final code?) _CodeCard(code),
-        if (s.iAmCarrier && s.status.isTracked) const SharingNote(),
-        for (final r in s.reports)
-          SectionCard(
-            title: 'البلاغ',
+    // What happens now, on a white panel laid over the map.
+    final panel = Container(
+      margin: const EdgeInsets.only(top: _mapHeight - 28),
+      padding: const EdgeInsets.fromLTRB(20, 22, 20, 22),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        boxShadow: Brand.liftUp,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 18,
+        children: [
+          StatusHeader(
+            label: s.status.label,
+            title: now.title,
+            text: now.text,
+            tone: tone,
+            icon: s.status.icon,
+          ),
+          if (ProgressSteps.stage(s.status) != null) ProgressSteps(s.status),
+          if (searching) const _Searching(),
+          if (_code case final code?) _CodeCard(code),
+          if (s.iAmCarrier && s.status.isTracked) const SharingNote(),
+          if (at != null && s.status.isTracked && !s.iAmCarrier)
+            Row(
+              spacing: 8,
+              children: [
+                const Icon(Icons.gps_fixed_rounded, size: 18, color: Brand.muted),
+                Text('مكان الناقل ${timeLabel(at.at)}', style: text.bodyMedium?.muted),
+              ],
+            ),
+        ],
+      ),
+    );
+
+    final details = <Widget>[
+      if (widget.offers.isNotEmpty) Text('العروض', style: text.titleMedium?.bold),
+      for (final offer in widget.offers)
+        _OfferCard(
+          offer,
+          onChoose: !s.iChoose || busy
+              ? null
+              : () async {
+                  final yes = await confirm(
+                    context,
+                    title: 'تختار عرض ${offer.carrierName}؟',
+                    text: 'سعر النقل ${offer.price.label}.',
+                    yes: 'أختار العرض',
+                  );
+                  if (yes) await _do((api) => api.choose(s.id, offer));
+                },
+        ),
+      for (final (label, person) in toRate)
+        _RateCard(
+          label: label,
+          name: person.name,
+          onRate: (stars) async {
+            if (await _do((api) => api.rate(s.id, to: person.id, stars: stars)) && mounted) {
+              say('شكرًا على تقييمك.');
+            }
+          },
+        ),
+      for (final r in s.reports)
+        SectionCard(
+          title: 'البلاغ',
+          icon: Icons.report_outlined,
+          children: [
+            Text(r.reason),
+            if (r.photos.isNotEmpty)
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [for (final id in r.photos) ServerImage(id, label: 'صورة البلاغ')],
+              ),
+            Text(timeLabel(r.at), style: text.bodyMedium?.muted),
+          ],
+        ),
+      SectionCard(
+        title: 'الشحنة',
+        icon: s.category.icon,
+        children: [
+          Text(s.description, style: text.titleMedium?.bold),
+          RouteLine(from: s.pickup.address, to: s.dropoff.address),
+          Row(
+            spacing: 8,
             children: [
-              Text(r.reason),
-              if (r.photos.isNotEmpty)
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [for (final id in r.photos) ServerImage(id, label: 'صورة البلاغ')],
-                ),
-              Text(timeLabel(r.at), style: Theme.of(context).textTheme.bodyMedium?.muted),
+              _Fact(icon: s.category.icon, label: 'النوع', value: s.category.label),
+              _Fact(icon: Icons.scale_outlined, label: 'الوزن', value: '${s.weightKg} كيلو'),
+              _Fact(icon: s.vehicle.icon, label: 'العربية', value: s.vehicle.label),
             ],
           ),
-        for (final (label, person) in toRate)
-          _RateCard(
-            label: label,
-            name: person.name,
-            onRate: (stars) async {
-              if (await _do((api) => api.rate(s.id, to: person.id, stars: stars)) && mounted) {
-                say('شكرًا على تقييمك.');
-              }
-            },
-          ),
-        for (final offer in widget.offers)
-          _OfferCard(
-            offer,
-            onChoose: !s.iChoose || busy
-                ? null
-                : () async {
-                    final yes = await confirm(
-                      context,
-                      title: 'تختار عرض ${offer.carrierName}؟',
-                      text: 'سعر النقل ${offer.price.label}.',
-                      yes: 'أختار العرض',
-                    );
-                    if (yes) await _do((api) => api.choose(s.id, offer));
-                  },
-          ),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(16),
-          child: SizedBox(
-            height: 200,
-            child: TorodMap(
-              pickup: s.pickup.point,
-              dropoff: s.dropoff.point,
-              carrier: map == null ? null : LatLng(map.lat, map.lng),
-            ),
-          ),
-        ),
-        if (map != null && s.status.isTracked && !s.iAmCarrier)
-          Text('مكان الناقل ${timeLabel(map.at)}', style: Theme.of(context).textTheme.bodyMedium?.muted),
-        SectionCard(
-          title: 'الشحنة',
-          children: [
-            RouteLine(from: s.pickup.address, to: s.dropoff.address),
-            InfoRow('الوصف', s.description),
-            InfoRow('النوع', s.category.label),
-            InfoRow('الوزن', '${s.weightKg} كيلو'),
-            InfoRow('العربية', s.vehicle.label),
+          if (s.photos.isNotEmpty || s.pickupPhoto != null)
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -557,48 +603,123 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
                 if (s.pickupPhoto case final id?) ServerImage(id, label: 'صورة وقت الاستلام'),
               ],
             ),
+        ],
+      ),
+      _moneyCard(),
+      if (people.isNotEmpty)
+        SectionCard(
+          title: 'الأطراف',
+          icon: Icons.people_alt_outlined,
+          children: [
+            for (final (label, person) in people)
+              Row(
+                spacing: 12,
+                children: [
+                  Avatar(person.name),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          person.id == myId ? '${person.name} (أنت)' : person.name,
+                          style: text.bodyLarge?.bold,
+                        ),
+                        Text(label, style: text.bodySmall?.muted),
+                      ],
+                    ),
+                  ),
+                  if (person.phone case final phone? when person.id != myId)
+                    IconButton.filled(
+                      tooltip: 'اتصل بـ${person.name}',
+                      style: IconButton.styleFrom(
+                        backgroundColor: Brand.good.$2,
+                        foregroundColor: Brand.good.$1,
+                      ),
+                      icon: const Icon(Icons.call_rounded),
+                      onPressed: () => run(() => device.call(phone)),
+                    ),
+                ],
+              ),
+            if (people.length > 1 && people.every((p) => p.$2.phone == null || p.$2.id == myId))
+              NoteBox('الأرقام بتظهر بعد الدفع.', icon: Icons.lock_outline_rounded),
           ],
         ),
-        _moneyCard(),
-        if (people.isNotEmpty)
-          SectionCard(
-            title: 'الأطراف',
-            children: [
-              for (final (label, person) in people)
-                Row(
-                  children: [
-                    Expanded(child: InfoRow(label, person.name)),
-                    if (person.phone case final phone? when person.id != myId)
-                      IconButton(
-                        tooltip: 'اتصل بـ${person.name}',
-                        icon: const Icon(Icons.call_outlined),
-                        onPressed: () => run(() => device.call(phone)),
+      if (s.events.isNotEmpty)
+        SectionCard(
+          title: 'اللي حصل',
+          icon: Icons.history_rounded,
+          children: [_Timeline(s.events.reversed.toList())],
+        ),
+      if (_canReport)
+        TextButton.icon(
+          onPressed: busy ? null : _report,
+          style: TextButton.styleFrom(foregroundColor: Brand.bad.$1),
+          icon: const Icon(Icons.flag_outlined),
+          label: const Text('بلّغ عن مشكلة'),
+        ),
+    ];
+
+    return SafeArea(
+      child: Column(
+        children: [
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: widget.refresh,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.only(bottom: 24),
+                children: [
+                  Stack(
+                    children: [
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        height: _mapHeight,
+                        child: TorodMap(
+                          interactive: false,
+                          pickup: s.pickup.point,
+                          dropoff: s.dropoff.point,
+                          carrier: at == null ? null : LatLng(at.lat, at.lng),
+                        ),
                       ),
-                  ],
-                ),
-              if (people.length > 1 && people.every((p) => p.$2.phone == null || p.$2.id == myId))
-                Text('الأرقام بتظهر بعد الدفع.', style: Theme.of(context).textTheme.bodyMedium?.muted),
-            ],
+                      PositionedDirectional(
+                        top: 12,
+                        end: 12,
+                        child: MapButton(
+                          icon: Icons.open_in_full_rounded,
+                          tooltip: 'كبّر الخريطة',
+                          onPressed: _openMap,
+                        ),
+                      ),
+                      panel,
+                    ],
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: 16,
+                      children: details,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
-        if (s.events.isNotEmpty)
-          SectionCard(
-            title: 'اللي حصل',
-            children: [for (final e in s.events.reversed) InfoRow(timeLabel(e.at), e.to.label)],
-          ),
-        if (_canReport)
-          TextButton.icon(
-            onPressed: busy ? null : _report,
-            icon: const Icon(Icons.report_outlined),
-            label: const Text('بلّغ عن مشكلة'),
-          ),
-      ],
+          if (now.actions.isNotEmpty) ActionBar(now.actions),
+        ],
+      ),
     );
   }
+
+  static const _mapHeight = 250.0;
 
   Widget _moneyCard() {
     final deal = s.money;
     return SectionCard(
       title: 'الفلوس',
+      icon: Icons.account_balance_wallet_outlined,
       children: [
         if (s.isSale) InfoRow('تمن البضاعة', s.goodsPrice.label),
         if (deal == null) ...[
@@ -607,18 +728,210 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
         ] else ...[
           InfoRow('أجرة النقل', deal.fee.label),
           if (s.isSale) InfoRow('النقل على', s.feePayer.label),
-          const Divider(height: 1),
           if (s.iAmBuyer) ...[
             if (deal.serviceFee.piastres > 0) InfoRow('رسوم خدمة الدفع الأونلاين', deal.serviceFee.label),
-            InfoRow('إجمالي المشتري', deal.cardTotal.label, strong: true),
+            _Total('إجمالي المشتري', deal.cardTotal.label),
             if (deal.paidFromWallet) const InfoRow('الدفع', 'من رصيد المحفظة'),
           ],
-          if (s.iAmSeller && s.isSale) InfoRow('البايع هياخد', deal.sellerGets.label, strong: true),
+          if (s.iAmSeller && s.isSale) _Total('البايع هياخد', deal.sellerGets.label, good: true),
           if (s.iAmCarrier) ...[
             InfoRow('عمولة التطبيق', deal.commission.label),
-            InfoRow('هتاخد', deal.carrierGets.label, strong: true),
+            _Total('هتاخد', deal.carrierGets.label, good: true),
           ],
         ],
+      ],
+    );
+  }
+}
+
+/// The sum that matters to this person, set apart.
+class _Total extends StatelessWidget {
+  const _Total(this.label, this.value, {this.good = false});
+
+  final String label;
+  final String value;
+  final bool good;
+
+  @override
+  Widget build(BuildContext context) {
+    final (ink, ground) = good ? Brand.good : Brand.calm;
+    final text = Theme.of(context).textTheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(color: ground, borderRadius: BorderRadius.circular(Brand.radiusSmall)),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                style: text.bodyLarge?.copyWith(color: ink, fontWeight: FontWeight.w600),
+              ),
+            ),
+            Text(value, style: text.titleLarge?.copyWith(color: ink)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One fact about the goods, in a small tile.
+class _Fact extends StatelessWidget {
+  const _Fact({required this.icon, required this.label, required this.value});
+
+  final IconData icon;
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
+        decoration: BoxDecoration(
+          color: Brand.ground,
+          borderRadius: BorderRadius.circular(Brand.radiusSmall),
+        ),
+        child: MergeSemantics(
+          child: Column(
+            spacing: 2,
+            children: [
+              Icon(icon, color: Brand.navy, size: 22),
+              Text(label, style: text.bodySmall?.muted),
+              Text(
+                value,
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: text.bodyMedium?.bold,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Rings going out from a truck while carriers are being looked for.
+class _Searching extends StatefulWidget {
+  const _Searching();
+
+  @override
+  State<_Searching> createState() => _SearchingState();
+}
+
+class _SearchingState extends State<_Searching> with SingleTickerProviderStateMixin {
+  late final _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 2200))
+    ..repeat();
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduce = MediaQuery.disableAnimationsOf(context);
+    return ExcludeSemantics(
+      child: SizedBox(
+        height: 120,
+        child: AnimatedBuilder(
+          animation: _pulse,
+          builder: (context, _) => Stack(
+            alignment: Alignment.center,
+            children: [
+              if (!reduce)
+                for (final shift in const [0.0, 0.33, 0.66])
+                  Builder(
+                    builder: (_) {
+                      final t = (_pulse.value + shift) % 1;
+                      return Container(
+                        width: 56 + 64 * t,
+                        height: 56 + 64 * t,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: Brand.navy.withValues(alpha: 0.14 * (1 - t)),
+                        ),
+                      );
+                    },
+                  ),
+              Container(
+                width: 60,
+                height: 60,
+                decoration: const BoxDecoration(
+                  color: Brand.navy,
+                  shape: BoxShape.circle,
+                  boxShadow: Brand.lift,
+                ),
+                child: const Icon(Icons.local_shipping_rounded, color: Colors.white, size: 28),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// What happened, newest first, as dots on a line.
+class _Timeline extends StatelessWidget {
+  const _Timeline(this.events);
+
+  final List<ShipmentEvent> events;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Column(
+      children: [
+        for (var i = 0; i < events.length; i++)
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 12,
+              children: [
+                SizedBox(
+                  width: 14,
+                  child: Column(
+                    children: [
+                      const SizedBox(height: 5),
+                      Container(
+                        width: 12,
+                        height: 12,
+                        decoration: BoxDecoration(
+                          color: i == 0 ? Brand.navy : Colors.white,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: i == 0 ? Brand.navy : Brand.line, width: 2.5),
+                        ),
+                      ),
+                      if (i < events.length - 1) Expanded(child: Container(width: 2, color: Brand.line)),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: EdgeInsets.only(bottom: i < events.length - 1 ? 14 : 0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          events[i].to.label,
+                          style: text.bodyLarge?.copyWith(
+                            fontWeight: i == 0 ? FontWeight.w700 : FontWeight.w500,
+                          ),
+                        ),
+                        Text(timeLabel(events[i].at), style: text.bodySmall?.muted),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
       ],
     );
   }
@@ -659,38 +972,37 @@ class _RaiseSheetState extends State<_RaiseSheet> with ActionRunner {
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(16, 24, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 12,
-        children: [
-          Text('زوّد سعر النقل', style: Theme.of(context).textTheme.titleLarge?.bold),
-          Text('السعر المقترح دلوقتي ${Money(_now).label}. السعر الأعلى بيجيب عروض أسرع.'),
-          Wrap(
-            spacing: 8,
-            children: [
-              for (final more in const [10, 20, 50])
-                ActionChip(
-                  label: Text('+$more جنيه'),
+    return SheetBody(
+      title: 'زوّد سعر النقل',
+      children: [
+        NoteBox(
+          'السعر المقترح دلوقتي ${Money(_now).label}. السعر الأعلى بيجيب عروض أسرع.',
+          icon: Icons.bolt_rounded,
+        ),
+        PriceStepper(
+          controller: _price,
+          label: 'السعر الجديد',
+          least: _now + 500,
+          error: _problem,
+          onChanged: () => setState(() {}),
+        ),
+        Row(
+          spacing: 8,
+          children: [
+            for (final more in const [10, 20, 50])
+              Expanded(
+                child: ActionChip(
+                  label: SizedBox(
+                    width: double.infinity,
+                    child: Text('+$more جنيه', textAlign: TextAlign.center),
+                  ),
                   onPressed: () => setState(() => _price.text = Money(_now + more * 100).typed),
                 ),
-            ],
-          ),
-          TextField(
-            controller: _price,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: InputDecoration(
-              labelText: 'السعر الجديد',
-              suffixText: 'جنيه',
-              errorText: _problem,
-              errorMaxLines: 3,
-            ),
-          ),
-          FilledButton(onPressed: busy ? null : _save, child: const Text('ارفع السعر')),
-        ],
-      ),
+              ),
+          ],
+        ),
+        FilledButton(onPressed: busy ? null : _save, child: const Text('ارفع السعر')),
+      ],
     );
   }
 }
@@ -701,28 +1013,64 @@ class _CodeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SectionCard(
-      children: [
-        const Text('الكود', textAlign: TextAlign.center),
-        Semantics(
-          label: 'الكود ${code.split('').join(' ')}',
-          excludeSemantics: true,
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              code,
-              textDirection: TextDirection.ltr,
-              style: const TextStyle(
-                fontSize: 44,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 10,
-                color: Brand.navy,
+    final text = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(color: Brand.calm.$2, borderRadius: BorderRadius.circular(Brand.radius + 4)),
+      child: Column(
+        spacing: 14,
+        children: [
+          Text('الكود', style: text.titleSmall?.bold, textAlign: TextAlign.center),
+          Semantics(
+            label: 'الكود ${code.split('').join(' ')}',
+            excludeSemantics: true,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Directionality(
+                textDirection: TextDirection.ltr,
+                child: Row(
+                  spacing: 8,
+                  children: [
+                    for (final digit in code.split(''))
+                      Container(
+                        width: 44,
+                        height: 56,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(Brand.radiusSmall),
+                          boxShadow: Brand.lift,
+                        ),
+                        child: Text(
+                          digit,
+                          style: const TextStyle(
+                            fontSize: 30,
+                            fontWeight: FontWeight.w700,
+                            color: Brand.navy,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
-        ),
-        const Text('قوله للناقل وهو قدامك بس. ماتبعتوش في رسالة.', textAlign: TextAlign.center),
-      ],
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            spacing: 6,
+            children: [
+              const Icon(Icons.lock_outline_rounded, size: 16, color: Brand.muted),
+              Flexible(
+                child: Text(
+                  'قوله للناقل وهو قدامك بس. ماتبعتوش في رسالة.',
+                  textAlign: TextAlign.center,
+                  style: text.bodyMedium?.muted,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -737,34 +1085,57 @@ class _OfferCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
     final rating = offer.rating;
-    return SectionCard(
-      children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 14,
           children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(offer.carrierName, style: text.titleMedium?.bold),
-                  Text(
-                    '${rating == null ? 'لسه مفيش تقييم' : 'تقييم ${rating.toStringAsFixed(1)} من 5'}'
-                    ' · ${offer.trips} رحلة · يوصل خلال ${etaLabel(offer.etaMinutes)}',
-                    style: text.bodyMedium?.muted,
+            Row(
+              spacing: 12,
+              children: [
+                Avatar(offer.carrierName, size: 50),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 2,
+                    children: [
+                      Text(offer.carrierName, style: text.titleMedium?.bold),
+                      Row(
+                        spacing: 4,
+                        children: [
+                          Icon(Icons.star_rounded, size: 18, color: Brand.held.$1),
+                          Flexible(
+                            child: Text(
+                              '${rating == null ? 'لسه مفيش تقييم' : rating.toStringAsFixed(1)}'
+                              ' · ${offer.trips} رحلة',
+                              style: text.bodyMedium?.muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(offer.price.label, style: text.headlineSmall),
+                    Text('يوصل خلال ${etaLabel(offer.etaMinutes)}', style: text.bodySmall?.muted),
+                  ],
+                ),
+              ],
             ),
-            Text(offer.price.label, style: text.titleLarge?.bold),
+            if (onChoose != null) FilledButton(onPressed: onChoose, child: const Text('أختار العرض ده')),
           ],
         ),
-        if (onChoose != null) FilledButton(onPressed: onChoose, child: const Text('أختار العرض ده')),
-      ],
+      ),
     );
   }
 }
 
-class _RateCard extends StatelessWidget {
+class _RateCard extends StatefulWidget {
   const _RateCard({required this.label, required this.name, required this.onRate});
 
   final String label;
@@ -772,19 +1143,41 @@ class _RateCard extends StatelessWidget {
   final ValueChanged<int> onRate;
 
   @override
+  State<_RateCard> createState() => _RateCardState();
+}
+
+class _RateCardState extends State<_RateCard> {
+  int _chosen = 0;
+
+  @override
   Widget build(BuildContext context) {
     return SectionCard(
-      title: 'قيّم $label: $name',
       children: [
+        Row(
+          spacing: 12,
+          children: [
+            Avatar(widget.name),
+            Expanded(
+              child: Text(
+                'قيّم ${widget.label}: ${widget.name}',
+                style: Theme.of(context).textTheme.titleMedium?.bold,
+              ),
+            ),
+          ],
+        ),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             for (var stars = 1; stars <= 5; stars++)
               IconButton(
                 tooltip: '$stars من 5',
-                iconSize: 36,
-                icon: const Icon(Icons.star_border_rounded),
-                onPressed: () => onRate(stars),
+                iconSize: 40,
+                color: stars <= _chosen ? Brand.held.$1 : Brand.line,
+                icon: Icon(stars <= _chosen ? Icons.star_rounded : Icons.star_outline_rounded),
+                onPressed: () {
+                  setState(() => _chosen = stars);
+                  widget.onRate(stars);
+                },
               ),
           ],
         ),
@@ -845,75 +1238,52 @@ class _ReportSheetState extends State<_ReportSheet> with ActionRunner {
   @override
   Widget build(BuildContext context) {
     final full = busy || _photos.length >= _most;
-    return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(16, 24, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 12,
-        children: [
-          Text(widget.title, style: Theme.of(context).textTheme.titleLarge?.bold),
-          TextField(
-            controller: _reason,
-            minLines: 2,
-            maxLines: 5,
-            maxLength: 1000,
-            decoration: InputDecoration(
-              labelText: widget.hint,
-              errorText: _problem,
-              errorMaxLines: 3,
-              counterText: '',
-            ),
+    return SheetBody(
+      title: widget.title,
+      children: [
+        TextField(
+          controller: _reason,
+          minLines: 2,
+          maxLines: 5,
+          maxLength: 1000,
+          decoration: InputDecoration(
+            labelText: widget.hint,
+            errorText: _problem,
+            errorMaxLines: 3,
+            counterText: '',
           ),
-          const Text('ضيف صور للمشكلة، لحد 5. دي أهم حاجة بنحكم بيها.'),
-          if (_photos.isNotEmpty)
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final p in _photos)
-                  Stack(
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: Image.memory(p.bytes, width: 96, height: 96, fit: BoxFit.cover),
-                      ),
-                      PositionedDirectional(
-                        top: 0,
-                        end: 0,
-                        child: IconButton.filled(
-                          tooltip: 'شيل الصورة',
-                          iconSize: 18,
-                          onPressed: busy ? null : () => setState(() => _photos.remove(p)),
-                          icon: const Icon(Icons.close),
-                        ),
-                      ),
-                    ],
-                  ),
-              ],
-            ),
-          Row(
+        ),
+        NoteBox('ضيف صور للمشكلة، لحد 5. دي أهم حاجة بنحكم بيها.', icon: Icons.photo_camera_outlined),
+        if (_photos.isNotEmpty)
+          Wrap(
             spacing: 8,
+            runSpacing: 8,
             children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: full ? null : () => _add(camera: true),
-                  icon: const Icon(Icons.photo_camera_outlined),
-                  label: const Text('صوّر'),
-                ),
-              ),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: full ? null : () => _add(camera: false),
-                  icon: const Icon(Icons.photo_library_outlined),
-                  label: const Text('من الصور'),
-                ),
-              ),
+              for (final p in _photos)
+                PhotoThumb(p.bytes, onRemove: busy ? null : () => setState(() => _photos.remove(p))),
             ],
           ),
-          FilledButton(onPressed: busy ? null : _send, child: Text(widget.yes)),
-        ],
-      ),
+        Row(
+          spacing: 10,
+          children: [
+            Expanded(
+              child: AddPhotoTile(
+                icon: Icons.photo_camera_outlined,
+                label: 'صوّر',
+                onTap: full ? null : () => _add(camera: true),
+              ),
+            ),
+            Expanded(
+              child: AddPhotoTile(
+                icon: Icons.photo_library_outlined,
+                label: 'من الصور',
+                onTap: full ? null : () => _add(camera: false),
+              ),
+            ),
+          ],
+        ),
+        FilledButton(onPressed: busy ? null : _send, child: Text(widget.yes)),
+      ],
     );
   }
 }
@@ -963,36 +1333,31 @@ class _CodeSheetState extends State<_CodeSheet> with ActionRunner {
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(16, 24, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 12,
-        children: [
-          Text(widget.title, style: Theme.of(context).textTheme.titleLarge?.bold),
-          if (widget.needsPhoto) ...[
-            if (_photo case final photo?)
-              ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Image.memory(photo.bytes, height: 140, fit: BoxFit.cover),
-              ),
+    return SheetBody(
+      title: widget.title,
+      children: [
+        if (widget.needsPhoto) ...[
+          if (_photo case final photo?) ...[
+            ClipRRect(
+              borderRadius: BorderRadius.circular(Brand.radius),
+              child: Image.memory(photo.bytes, height: 160, fit: BoxFit.cover),
+            ),
             OutlinedButton.icon(
               onPressed: busy ? null : _takePhoto,
               icon: const Icon(Icons.photo_camera_outlined),
-              label: Text(_photo == null ? 'صوّر الشحنة' : 'صوّر تاني'),
+              label: const Text('صوّر تاني'),
             ),
-          ],
-          TextField(
-            controller: _code,
-            keyboardType: TextInputType.number,
-            textDirection: TextDirection.ltr,
-            inputFormatters: [LengthLimitingTextInputFormatter(6)],
-            decoration: InputDecoration(labelText: widget.hint, errorText: _problem, errorMaxLines: 3),
-          ),
-          FilledButton(onPressed: busy ? null : _submit, child: const Text('تأكيد')),
+          ] else
+            AddPhotoTile(
+              icon: Icons.photo_camera_outlined,
+              label: 'صوّر الشحنة',
+              height: 120,
+              onTap: busy ? null : _takePhoto,
+            ),
         ],
-      ),
+        CodeField(controller: _code, label: widget.hint, error: _problem, onSubmitted: (_) => _submit()),
+        FilledButton(onPressed: busy ? null : _submit, child: const Text('تأكيد')),
+      ],
     );
   }
 }

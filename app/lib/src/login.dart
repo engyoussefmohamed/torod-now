@@ -1,4 +1,3 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:torod_core/torod_core.dart';
 
@@ -57,12 +56,37 @@ class _LoginPageState extends State<LoginPage> with ActionRunner {
             ),
         ],
         children: [
-          const SizedBox(height: 24),
-          const Align(alignment: AlignmentDirectional.centerStart, child: TorodLogo(height: 44)),
-          Text('ابعت أي حاجة، وفلوسك في أمان لحد ما توصل.', style: text.headlineSmall?.bold),
+          Container(
+            padding: const EdgeInsets.fromLTRB(20, 28, 20, 22),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [Brand.calm.$2, Colors.white],
+              ),
+              borderRadius: BorderRadius.circular(Brand.radiusLarge + 4),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 16,
+              children: [
+                const TorodLogo(height: 44),
+                Text('ابعت أي حاجة، وفلوسك في أمان لحد ما توصل.', style: text.headlineMedium),
+                const Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    ToneChip('فلوسك محجوزة', Tone.held, icon: Icons.lock_outline_rounded),
+                    ToneChip('ناقلين موثقين', Tone.good, icon: Icons.verified_outlined),
+                    ToneChip('تتبع على الخريطة', Tone.calm, icon: Icons.near_me_outlined),
+                  ],
+                ),
+              ],
+            ),
+          ),
           Text(
             _sent ? 'بعتنا كود من 6 أرقام على ${_phone.text}.' : 'اكتب رقم موبايلك عشان نبدأ.',
-            style: text.bodyLarge?.muted,
+            style: text.titleMedium,
           ),
           if (!_sent)
             TextField(
@@ -72,18 +96,19 @@ class _LoginPageState extends State<LoginPage> with ActionRunner {
               textDirection: TextDirection.ltr,
               autofillHints: const [AutofillHints.telephoneNumber],
               onSubmitted: (_) => _send(),
-              decoration: const InputDecoration(labelText: 'رقم الموبايل', hintText: '01012345678'),
+              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600, letterSpacing: 1),
+              decoration: const InputDecoration(
+                labelText: 'رقم الموبايل',
+                hintText: '01012345678',
+                prefixIcon: Icon(Icons.phone_iphone_rounded),
+              ),
             )
           else
-            TextField(
+            CodeField(
               key: const ValueKey('code'),
               controller: _code,
-              keyboardType: TextInputType.number,
-              textDirection: TextDirection.ltr,
-              autofillHints: const [AutofillHints.oneTimeCode],
-              inputFormatters: [LengthLimitingTextInputFormatter(6)],
+              label: 'كود الدخول',
               onSubmitted: (_) => _verify(),
-              decoration: const InputDecoration(labelText: 'كود الدخول'),
             ),
           if (_sent && _devCode != null)
             NoteBox('الكود التجريبي: $_devCode', tone: Tone.held, icon: Icons.science_outlined),
@@ -166,14 +191,22 @@ class _NamePageState extends State<NamePage> with ActionRunner {
       body: PageBody(
         actions: [FilledButton(onPressed: busy ? null : _save, child: const Text('يلا نبدأ'))],
         children: [
-          Text('اسمك إيه؟', style: Theme.of(context).textTheme.headlineSmall?.bold),
-          const Text('هيظهر للناس اللي بتتعامل معاهم في الشحنة.'),
+          const Center(child: IconBadge(Icons.waving_hand_outlined, size: 72, round: true)),
+          Text('اسمك إيه؟', style: Theme.of(context).textTheme.headlineSmall),
+          Text(
+            'هيظهر للناس اللي بتتعامل معاهم في الشحنة.',
+            style: Theme.of(context).textTheme.bodyLarge?.muted,
+          ),
           TextField(
             controller: _name,
             maxLength: 80,
             onSubmitted: (_) => _save(),
             autofillHints: const [AutofillHints.name],
-            decoration: const InputDecoration(labelText: 'الاسم', counterText: ''),
+            decoration: const InputDecoration(
+              labelText: 'الاسم',
+              prefixIcon: Icon(Icons.person_outline_rounded),
+              counterText: '',
+            ),
           ),
         ],
       ),

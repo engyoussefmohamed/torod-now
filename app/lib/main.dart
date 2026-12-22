@@ -74,9 +74,19 @@ class _GateState extends State<_Gate> {
     }
     _wasIn = me != null;
     if (session.loading) {
-      return const Scaffold(
+      return Scaffold(
         backgroundColor: Colors.white,
-        body: Center(child: TorodMark(size: 72)),
+        body: Center(
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: 1),
+            duration: const Duration(milliseconds: 500),
+            builder: (_, t, child) => Opacity(
+              opacity: t,
+              child: Transform.scale(scale: 0.9 + 0.1 * t, child: child),
+            ),
+            child: const TorodLogo(height: 48),
+          ),
+        ),
       );
     }
     if (session.blocked) {

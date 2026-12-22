@@ -1,5 +1,5 @@
 import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
+import 'package:latlong2/latlong.dart' hide Path;
 import 'package:material_ui/material_ui.dart';
 import 'package:torod_core/torod_core.dart';
 
@@ -27,8 +27,11 @@ class TorodMap extends StatefulWidget {
     this.dropoff,
     this.carrier,
     this.me,
+    this.focus,
     this.tags = const [],
     this.onTap,
+    this.onMoved,
+    this.interactive = true,
     super.key,
   });
 
@@ -38,8 +41,17 @@ class TorodMap extends StatefulWidget {
 
   /// Where this phone is. The map follows it when it changes.
   final LatLng? me;
+
+  /// A place to move to when it changes, with no mark of its own.
+  final LatLng? focus;
   final List<MapTag> tags;
   final ValueChanged<LatLng>? onTap;
+
+  /// The middle of the map, each time a finger moves it.
+  final ValueChanged<LatLng>? onMoved;
+
+  /// False for a small map inside a scrolling page, so it doesn't catch the scroll.
+  final bool interactive;
 
   @override
   State<TorodMap> createState() => _TorodMapState();
@@ -56,9 +68,11 @@ class _TorodMapState extends State<TorodMap> {
   @override
   void didUpdateWidget(TorodMap old) {
     super.didUpdateWidget(old);
+    final zoom = _controller.camera.zoom < 14 ? 15.0 : _controller.camera.zoom;
     if (widget.me case final me? when me != old.me) _controller.move(me, 15);
+    if (widget.focus case final focus? when focus != old.focus) _controller.move(focus, zoom);
     if (_ends.length == 1 && (old.pickup != widget.pickup || old.dropoff != widget.dropoff)) {
-      _controller.move(_ends.single, _controller.camera.zoom < 14 ? 15 : _controller.camera.zoom);
+      _controller.move(_ends.single, zoom);
     }
   }
 
@@ -68,74 +82,91 @@ class _TorodMapState extends State<TorodMap> {
     super.dispose();
   }
 
-  Marker _pin(LatLng point, IconData icon, Color color, String label) => Marker(
-    point: point,
-    width: 44,
-    height: 44,
-    alignment: Alignment.topCenter,
-    child: Icon(icon, size: 44, color: color, semanticLabel: label),
-  );
-
   @override
   Widget build(BuildContext context) {
     final ends = _ends;
     // Everything worth seeing when the map opens.
     final all = widget.tags.isEmpty ? ends : [...ends, ?widget.me, for (final t in widget.tags) t.at];
+    final start = ends.firstOrNull ?? widget.focus ?? widget.me ?? cairo;
     return FlutterMap(
       mapController: _controller,
       options: MapOptions(
-        initialCenter: ends.firstOrNull ?? widget.me ?? cairo,
-        initialZoom: ends.isEmpty && widget.me == null ? 11 : 15,
+        backgroundColor: const Color(0xFFEEF1F5),
+        initialCenter: start,
+        initialZoom: ends.isEmpty && widget.me == null && widget.focus == null ? 11 : 15,
         initialCameraFit: all.length >= 2 && all.any((p) => p != all.first)
             ? CameraFit.coordinates(
                 coordinates: all,
-                padding: const EdgeInsets.fromLTRB(56, 64, 56, 40),
+                padding: const EdgeInsets.fromLTRB(56, 72, 56, 48),
                 maxZoom: 15,
               )
             : null,
-        interactionOptions: const InteractionOptions(flags: InteractiveFlag.all & ~InteractiveFlag.rotate),
+        interactionOptions: InteractionOptions(
+          flags: widget.interactive ? InteractiveFlag.all & ~InteractiveFlag.rotate : InteractiveFlag.none,
+        ),
         onTap: widget.onTap == null ? null : (_, point) => widget.onTap!(point),
+        onPositionChanged: widget.onMoved == null
+            ? null
+            : (camera, byHand) {
+                if (byHand) widget.onMoved!(camera.center);
+              },
       ),
       children: [
         TileLayer(urlTemplate: _tileUrl, userAgentPackageName: 'com.torodnow.app', tileProvider: _tiles),
         if (ends.length == 2)
           PolylineLayer(
-            polylines: [Polyline(points: ends, strokeWidth: 4, color: Brand.navy)],
+            polylines: [
+              Polyline(
+                points: ends,
+                strokeWidth: 5,
+                color: Brand.navy,
+                borderStrokeWidth: 2,
+                borderColor: Colors.white,
+                pattern: StrokePattern.dashed(segments: const [14, 9]),
+              ),
+            ],
           ),
         MarkerLayer(
           markers: [
-            if (widget.pickup case final p?) _pin(p, Icons.location_on, Brand.navy, 'مكان الاستلام'),
-            if (widget.dropoff case final p?) _pin(p, Icons.flag, Brand.red, 'مكان التسليم'),
+            if (widget.pickup case final p?)
+              Marker(point: p, width: 28, height: 28, child: const PickupDot()),
+            if (widget.dropoff case final p?)
+              Marker(point: p, width: 40, height: 52, alignment: Alignment.topCenter, child: const DropPin()),
             if (widget.me case final p?)
               Marker(
                 point: p,
-                width: 22,
-                height: 22,
+                width: 26,
+                height: 26,
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     color: const Color(0xFF2F6FED),
                     shape: BoxShape.circle,
-                    border: Border.all(color: Colors.white, width: 3),
-                    boxShadow: const [BoxShadow(color: Color(0x40000000), blurRadius: 6)],
+                    border: Border.all(color: Colors.white, width: 4),
+                    boxShadow: const [BoxShadow(color: Color(0x552F6FED), blurRadius: 10, spreadRadius: 4)],
                   ),
                   child: Semantics(label: 'مكانك'),
                 ),
               ),
             for (final tag in widget.tags)
-              Marker(
-                point: tag.at,
-                width: 120,
-                height: 36,
-                child: Center(child: _Tag(tag)),
-              ),
+              Marker(point: tag.at, width: 130, height: 46, alignment: Alignment.topCenter, child: _Tag(tag)),
             if (widget.carrier case final p?)
               Marker(
                 point: p,
-                width: 40,
-                height: 40,
-                child: const DecoratedBox(
-                  decoration: BoxDecoration(color: Brand.navy, shape: BoxShape.circle),
-                  child: Icon(Icons.local_shipping, color: Colors.white, size: 22, semanticLabel: 'الناقل'),
+                width: 48,
+                height: 48,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Brand.navy,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white, width: 3),
+                    boxShadow: Brand.lift,
+                  ),
+                  child: const Icon(
+                    Icons.local_shipping_rounded,
+                    color: Colors.white,
+                    size: 22,
+                    semanticLabel: 'الناقل',
+                  ),
                 ),
               ),
           ],
@@ -146,32 +177,134 @@ class _TorodMapState extends State<TorodMap> {
   }
 }
 
+/// Where the shipment is picked up: a navy ring.
+class PickupDot extends StatelessWidget {
+  const PickupDot({super.key});
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: 'مكان الاستلام',
+    child: Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        shape: BoxShape.circle,
+        border: Border.all(color: Brand.navy, width: 7),
+        boxShadow: Brand.lift,
+      ),
+    ),
+  );
+}
+
+/// Where the shipment goes: a red pin standing on the spot.
+class DropPin extends StatelessWidget {
+  const DropPin({this.color = Brand.red, this.label = 'مكان التسليم', super.key});
+
+  final Color color;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: label,
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(
+            color: color,
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white, width: 3),
+            boxShadow: Brand.lift,
+          ),
+          child: Center(
+            child: Container(
+              width: 12,
+              height: 12,
+              decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+            ),
+          ),
+        ),
+        Container(width: 3, height: 12, color: color),
+      ],
+    ),
+  );
+}
+
 class _Tag extends StatelessWidget {
   const _Tag(this.tag);
 
   final MapTag tag;
 
   @override
-  Widget build(BuildContext context) => MergeSemantics(
-    child: Semantics(
-      button: true,
-      child: Material(
-        color: Brand.navy,
-        elevation: 3,
-        shape: const StadiumBorder(side: BorderSide(color: Colors.white, width: 2)),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: tag.onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            child: Text(
-              tag.label,
-              maxLines: 1,
-              style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700),
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      MergeSemantics(
+        child: Semantics(
+          button: true,
+          child: Material(
+            color: Brand.navy,
+            elevation: 4,
+            shadowColor: const Color(0x660A1730),
+            shape: const StadiumBorder(side: BorderSide(color: Colors.white, width: 2)),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: tag.onTap,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Text(
+                  tag.label,
+                  maxLines: 1,
+                  style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w700),
+                ),
+              ),
             ),
           ),
         ),
       ),
+      CustomPaint(size: const Size(14, 8), painter: _PointerPainter()),
+    ],
+  );
+}
+
+class _PointerPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawPath(
+      Path()
+        ..moveTo(0, 0)
+        ..lineTo(size.width, 0)
+        ..lineTo(size.width / 2, size.height)
+        ..close(),
+      Paint()..color = Brand.navy,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_PointerPainter old) => false;
+}
+
+/// A round white button floating on the map.
+class MapButton extends StatelessWidget {
+  const MapButton({required this.icon, required this.tooltip, required this.onPressed, super.key});
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: const BoxDecoration(shape: BoxShape.circle, boxShadow: Brand.lift),
+    child: IconButton(
+      tooltip: tooltip,
+      onPressed: onPressed,
+      style: IconButton.styleFrom(
+        backgroundColor: Colors.white,
+        foregroundColor: Brand.navy,
+        fixedSize: const Size(48, 48),
+      ),
+      icon: Icon(icon),
     ),
   );
 }
@@ -194,18 +327,11 @@ class MapAndSheet extends StatelessWidget {
       builder: (context, box) => Stack(
         children: [
           // Ends under the sheet, so the map's middle is the middle of what shows.
-          Positioned(top: 0, left: 0, right: 0, bottom: box.maxHeight * _start - 24, child: map),
+          Positioned(top: 0, left: 0, right: 0, bottom: box.maxHeight * _start - 28, child: map),
           PositionedDirectional(
             end: 16,
-            bottom: box.maxHeight * _start + 8,
-            child: FloatingActionButton.small(
-              heroTag: null,
-              tooltip: 'مكاني',
-              backgroundColor: Colors.white,
-              foregroundColor: Brand.navy,
-              onPressed: onFindMe,
-              child: const Icon(Icons.my_location),
-            ),
+            bottom: box.maxHeight * _start + 12,
+            child: MapButton(icon: Icons.my_location_rounded, tooltip: 'مكاني', onPressed: onFindMe),
           ),
           DraggableScrollableSheet(
             initialChildSize: _start,
@@ -215,8 +341,8 @@ class MapAndSheet extends StatelessWidget {
             builder: (context, scroll) => DecoratedBox(
               decoration: const BoxDecoration(
                 color: Colors.white,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-                boxShadow: [BoxShadow(color: Color(0x26000000), blurRadius: 16, offset: Offset(0, -2))],
+                borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+                boxShadow: Brand.liftUp,
               ),
               child: sheet(scroll),
             ),
@@ -234,15 +360,16 @@ class SheetHandle extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Center(
     child: Container(
-      width: 40,
-      height: 4,
-      margin: const EdgeInsets.symmetric(vertical: 10),
-      decoration: BoxDecoration(color: Brand.line, borderRadius: BorderRadius.circular(2)),
+      width: 44,
+      height: 5,
+      margin: const EdgeInsets.only(top: 10, bottom: 14),
+      decoration: BoxDecoration(color: Brand.line, borderRadius: BorderRadius.circular(3)),
     ),
   );
 }
 
-/// Drop a pin, then describe the place in words for the carrier.
+/// Move the map under a fixed pin, or tap the spot, then describe the place in
+/// words for the carrier.
 class PlacePickerPage extends StatefulWidget {
   const PlacePickerPage({required this.title, this.initial, this.needsAddress = true, super.key});
 
@@ -256,6 +383,9 @@ class PlacePickerPage extends StatefulWidget {
 
 class _PlacePickerPageState extends State<PlacePickerPage> with ActionRunner {
   late LatLng? _point = widget.initial?.point;
+
+  /// Where to move the map: only for taps and "my place", not for drags.
+  late LatLng? _focus = widget.initial?.point;
   late final _address = TextEditingController(text: widget.initial?.address);
 
   @override
@@ -266,54 +396,100 @@ class _PlacePickerPageState extends State<PlacePickerPage> with ActionRunner {
 
   Future<void> _useMyLocation() async {
     LatLng? found;
-    if (await run(() async => found = await currentLocation()) && mounted) setState(() => _point = found);
+    if (await run(() async => found = await currentLocation()) && mounted) {
+      setState(() => _point = _focus = found);
+    }
   }
 
   void _done() {
     final point = _point;
     final address = _address.text.trim();
-    if (point == null) return say('دوس على الخريطة عشان تحدد المكان.');
+    if (point == null) return say('حرّك الخريطة أو دوس عليها عشان تحدد المكان.');
     if (widget.needsAddress && address.length < 3) return say('اكتب العنوان بالتفصيل.');
     Navigator.pop(context, Place(lat: point.latitude, lng: point.longitude, address: address));
   }
 
   @override
   Widget build(BuildContext context) {
+    final chosen = _point != null;
     return Scaffold(
       appBar: AppBar(title: Text(widget.title)),
       body: SafeArea(
         child: Column(
           children: [
             Expanded(
-              child: TorodMap(pickup: _point, onTap: (p) => setState(() => _point = p)),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                spacing: 8,
+              child: Stack(
                 children: [
-                  if (_point == null)
-                    Text(
-                      'دوس على الخريطة في المكان بالظبط',
-                      style: Theme.of(context).textTheme.bodyMedium?.muted,
+                  Positioned.fill(
+                    child: TorodMap(
+                      focus: _focus,
+                      onTap: (p) => setState(() => _point = _focus = p),
+                      onMoved: (p) => setState(() => _point = p),
                     ),
-                  OutlinedButton.icon(
-                    onPressed: busy ? null : _useMyLocation,
-                    icon: const Icon(Icons.my_location),
-                    label: const Text('مكاني دلوقتي'),
                   ),
-                  if (widget.needsAddress)
-                    TextField(
-                      controller: _address,
-                      maxLength: 200,
-                      decoration: const InputDecoration(
-                        labelText: 'العنوان بالتفصيل',
-                        hintText: 'المنطقة، الشارع، رقم العمارة',
-                        counterText: '',
+                  // The pin stands on the middle of the map.
+                  IgnorePointer(
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 52),
+                        child: AnimatedOpacity(
+                          duration: const Duration(milliseconds: 200),
+                          opacity: chosen ? 1 : 0.55,
+                          child: const DropPin(color: Brand.navy, label: 'المكان المختار'),
+                        ),
                       ),
                     ),
-                  FilledButton(onPressed: _done, child: const Text('تأكيد المكان')),
+                  ),
+                  PositionedDirectional(
+                    end: 16,
+                    bottom: 16,
+                    child: MapButton(
+                      icon: Icons.my_location_rounded,
+                      tooltip: 'مكاني دلوقتي',
+                      onPressed: busy ? null : _useMyLocation,
+                    ),
+                  ),
                 ],
+              ),
+            ),
+            DecoratedBox(
+              decoration: const BoxDecoration(color: Colors.white, boxShadow: Brand.liftUp),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 12,
+                  children: [
+                    Row(
+                      spacing: 10,
+                      children: [
+                        Icon(
+                          chosen ? Icons.check_circle_rounded : Icons.touch_app_outlined,
+                          color: chosen ? Brand.good.$1 : Brand.muted,
+                        ),
+                        Expanded(
+                          child: Text(
+                            chosen ? 'تمام، المكان اتحدد' : 'حرّك الخريطة أو دوس على المكان بالظبط',
+                            style: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (widget.needsAddress)
+                      TextField(
+                        controller: _address,
+                        maxLength: 200,
+                        decoration: const InputDecoration(
+                          labelText: 'العنوان بالتفصيل',
+                          hintText: 'المنطقة، الشارع، رقم العمارة',
+                          prefixIcon: Icon(Icons.home_work_outlined),
+                          counterText: '',
+                        ),
+                      ),
+                    FilledButton(onPressed: _done, child: const Text('تأكيد المكان')),
+                  ],
+                ),
               ),
             ),
           ],

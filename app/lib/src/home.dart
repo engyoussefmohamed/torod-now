@@ -7,6 +7,7 @@ import 'package:torod_core/torod_core.dart';
 import 'account.dart';
 import 'carrier.dart';
 import 'device.dart' as device;
+import 'icons.dart';
 import 'map.dart';
 import 'new_shipment.dart';
 import 'shipment_page.dart';
@@ -42,17 +43,33 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     const pages = [ShipTab(), CarryTab(), WalletTab(), AccountTab()];
     return Scaffold(
-      appBar: AppBar(title: const TorodLogo(), actions: [const _Bell()]),
+      appBar: AppBar(title: const TorodLogo(height: 30), actions: const [_Bell(), SizedBox(width: 8)]),
       // Only the open tab exists, so the others don't keep asking the server.
       body: pages[_tab],
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
         onDestinationSelected: (i) => setState(() => _tab = i),
         destinations: const [
-          NavigationDestination(icon: Icon(Icons.inventory_2_outlined), label: 'أشحن'),
-          NavigationDestination(icon: Icon(Icons.local_shipping_outlined), label: 'أنقل'),
-          NavigationDestination(icon: Icon(Icons.account_balance_wallet_outlined), label: 'محفظتي'),
-          NavigationDestination(icon: Icon(Icons.person_outline), label: 'حسابي'),
+          NavigationDestination(
+            icon: Icon(Icons.inventory_2_outlined),
+            selectedIcon: Icon(Icons.inventory_2_rounded),
+            label: 'أشحن',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.local_shipping_outlined),
+            selectedIcon: Icon(Icons.local_shipping_rounded),
+            label: 'أنقل',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.account_balance_wallet_outlined),
+            selectedIcon: Icon(Icons.account_balance_wallet_rounded),
+            label: 'محفظتي',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.person_outline_rounded),
+            selectedIcon: Icon(Icons.person_rounded),
+            label: 'حسابي',
+          ),
         ],
       ),
     );
@@ -99,11 +116,12 @@ class _BellState extends State<_Bell> {
   @override
   Widget build(BuildContext context) => IconButton(
     tooltip: _new == 0 ? 'الإشعارات' : 'الإشعارات، $_new جديد',
+    style: IconButton.styleFrom(backgroundColor: Brand.ground, foregroundColor: Brand.navy),
     icon: Badge(
       isLabelVisible: _new > 0,
       label: Text(_new > 99 ? '99+' : '$_new'),
       backgroundColor: Brand.red,
-      child: const Icon(Icons.notifications_outlined),
+      child: const Icon(Icons.notifications_none_rounded),
     ),
     onPressed: () async {
       await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const NoticesPage()));
@@ -175,18 +193,26 @@ class _Choices extends StatelessWidget {
         final text = Theme.of(context).textTheme;
         return ListView(
           controller: scroll,
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
           children: [
             const SheetHandle(),
-            Text('عايز تعمل إيه؟', style: text.titleLarge?.bold),
+            // What is going on now comes first, like a ride in progress.
+            for (final s in active)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: ShipmentCard(s, live: true, onTap: () => openShipment(context, s.id)),
+              ),
+            _WhereTo(onTap: () => start(ShipmentKind.send)),
+            const SizedBox(height: 20),
+            Text('عايز تعمل إيه؟', style: text.titleLarge),
             const SizedBox(height: 12),
             Row(
-              spacing: 8,
+              spacing: 10,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(
                   child: _Choice(
-                    icon: Icons.outbox_outlined,
+                    icon: Icons.outbox_rounded,
                     title: 'أرسل طرد',
                     text: 'أنا البايع',
                     onTap: () => start(ShipmentKind.send),
@@ -194,7 +220,7 @@ class _Choices extends StatelessWidget {
                 ),
                 Expanded(
                   child: _Choice(
-                    icon: Icons.move_to_inbox_outlined,
+                    icon: Icons.move_to_inbox_rounded,
                     title: 'أستلم طرد',
                     text: 'أنا المشتري',
                     onTap: () => start(ShipmentKind.receive),
@@ -202,7 +228,7 @@ class _Choices extends StatelessWidget {
                 ),
                 Expanded(
                   child: _Choice(
-                    icon: Icons.chair_outlined,
+                    icon: Icons.chair_rounded,
                     title: 'أنقل حاجتي',
                     text: 'من غير بيع',
                     onTap: () => start(ShipmentKind.own),
@@ -210,25 +236,14 @@ class _Choices extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-            _WhereTo(onTap: () => start(ShipmentKind.send)),
-            const SizedBox(height: 8),
+            const SizedBox(height: 16),
             const NoteBox(
               'الفلوس بتتحجز لحد ما المشتري يعاين ويستلم.',
               tone: Tone.held,
               icon: Icons.verified_user_outlined,
             ),
-            if (active.isNotEmpty) ...[
-              const SizedBox(height: 20),
-              Text('شغالة دلوقتي', style: text.titleMedium?.bold),
-              for (final s in active)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: ShipmentCard(s, onTap: () => openShipment(context, s.id)),
-                ),
-            ],
             if (done.isNotEmpty) ...[
-              const SizedBox(height: 20),
+              const SizedBox(height: 24),
               Text('خلصت', style: text.titleMedium?.bold),
               for (final s in done)
                 Padding(
@@ -260,21 +275,29 @@ class _Choice extends StatelessWidget {
         button: true,
         child: Material(
           color: Brand.ground,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(Brand.radius + 2),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: onTap,
             child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 6),
+              padding: const EdgeInsets.fromLTRB(8, 16, 8, 14),
               child: Column(
-                spacing: 4,
+                spacing: 6,
                 children: [
                   Container(
-                    width: 48,
-                    height: 48,
-                    decoration: const BoxDecoration(color: Brand.navy, shape: BoxShape.circle),
-                    child: Icon(icon, color: Colors.white, size: 26),
+                    width: 56,
+                    height: 56,
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [Brand.navy, Brand.navyDeep],
+                      ),
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                    child: Icon(icon, color: Colors.white, size: 28),
                   ),
+                  const SizedBox(height: 2),
                   Text(title, textAlign: TextAlign.center, style: style.titleSmall?.bold),
                   Text(text, textAlign: TextAlign.center, style: style.bodySmall?.muted),
                 ],
@@ -299,24 +322,29 @@ class _WhereTo extends StatelessWidget {
       child: Semantics(
         button: true,
         child: Material(
-          color: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: const BorderSide(color: Brand.line),
-          ),
+          color: Brand.ground,
+          borderRadius: BorderRadius.circular(Brand.radius + 2),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: onTap,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+              padding: const EdgeInsets.fromLTRB(16, 16, 12, 16),
               child: Row(
-                spacing: 10,
+                spacing: 12,
                 children: [
-                  const Icon(Icons.search, color: Brand.navy),
+                  const Icon(Icons.search_rounded, color: Brand.navy, size: 26),
                   Expanded(
-                    child: Text('هتبعت إيه، ولفين؟', style: Theme.of(context).textTheme.bodyLarge?.muted),
+                    child: Text(
+                      'هتبعت إيه، ولفين؟',
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(color: Brand.navy),
+                    ),
                   ),
-                  const Icon(Icons.chevron_left, color: Brand.navy),
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: const BoxDecoration(color: Brand.navy, shape: BoxShape.circle),
+                    child: const Icon(Icons.arrow_back_rounded, color: Colors.white, size: 20),
+                  ),
                 ],
               ),
             ),
@@ -329,47 +357,96 @@ class _WhereTo extends StatelessWidget {
 
 /// Where from and where to, as one line with two ends.
 class RouteLine extends StatelessWidget {
-  const RouteLine({required this.from, required this.to, super.key});
+  const RouteLine({required this.from, required this.to, this.compact = false, super.key});
 
   final String from;
   final String to;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
-    final style = Theme.of(context).textTheme.bodyLarge;
-    Widget end(IconData icon, Color color, String label, String address) => Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: 8,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 3),
-          child: Icon(icon, size: 20, color: color, semanticLabel: label),
+    final style = (compact ? Theme.of(context).textTheme.bodyMedium : Theme.of(context).textTheme.bodyLarge)
+        ?.copyWith(fontWeight: FontWeight.w600);
+    Widget mark(bool start) => Semantics(
+      label: start ? 'من' : 'إلى',
+      child: Container(
+        width: 14,
+        height: 14,
+        decoration: BoxDecoration(
+          color: start ? Colors.white : Brand.red,
+          shape: BoxShape.circle,
+          border: Border.all(color: start ? Brand.navy : Brand.red, width: start ? 4 : 0),
         ),
-        Expanded(child: Text(address, style: style)),
-      ],
+      ),
     );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        end(Icons.trip_origin, Brand.navy, 'من', from),
-        Container(
-          width: 2,
-          height: 12,
-          color: Brand.line,
-          margin: const EdgeInsetsDirectional.only(start: 9),
-        ),
-        end(Icons.location_on, Brand.red, 'إلى', to),
-      ],
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 12,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Column(
+              children: [
+                mark(true),
+                Expanded(
+                  child: CustomPaint(size: const Size(2, double.infinity), painter: _DotsPainter()),
+                ),
+                mark(false),
+              ],
+            ),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: compact ? 8 : 14,
+              children: [
+                Text(
+                  from,
+                  style: style,
+                  maxLines: compact ? 1 : null,
+                  overflow: compact ? TextOverflow.ellipsis : null,
+                ),
+                Text(
+                  to,
+                  style: style,
+                  maxLines: compact ? 1 : null,
+                  overflow: compact ? TextOverflow.ellipsis : null,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
 
+class _DotsPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFFB4BED0)
+      ..strokeWidth = 2
+      ..strokeCap = StrokeCap.round;
+    for (var y = 4.0; y < size.height - 3; y += 6) {
+      canvas.drawLine(Offset(size.width / 2, y), Offset(size.width / 2, y + 2), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DotsPainter old) => false;
+}
+
 class ShipmentCard extends StatelessWidget {
-  const ShipmentCard(this.shipment, {required this.onTap, this.trailing, super.key});
+  const ShipmentCard(this.shipment, {required this.onTap, this.trailing, this.live = false, super.key});
 
   final ShipmentSummary shipment;
   final VoidCallback onTap;
   final Widget? trailing;
+
+  /// Still going: drawn stronger, with its progress.
+  final bool live;
 
   @override
   Widget build(BuildContext context) {
@@ -377,32 +454,60 @@ class ShipmentCard extends StatelessWidget {
     final text = Theme.of(context).textTheme;
     return Card(
       clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(Brand.radius + 4),
+        side: BorderSide(color: live ? Brand.navy : Brand.line, width: live ? 1.5 : 1),
+      ),
       child: InkWell(
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 10,
+            spacing: 14,
             children: [
               Row(
-                spacing: 8,
+                spacing: 12,
                 children: [
+                  IconBadge(s.category.icon, size: 44),
                   Expanded(
-                    child: Text(
-                      s.description,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: text.titleMedium?.bold,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          s.description,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.titleMedium?.bold,
+                        ),
+                        Text('${s.vehicle.label} · ${s.weightKg} كيلو', style: text.bodySmall?.muted),
+                      ],
                     ),
                   ),
                   trailing ?? ToneChip(s.status.label, s.status.tone),
                 ],
               ),
-              RouteLine(from: s.pickup.address, to: s.dropoff.address),
-              Text(
-                '${s.vehicle.label} · ${s.weightKg} كيلو · سعر النقل المقترح ${s.askedFee.label}',
-                style: text.bodyMedium?.muted,
+              RouteLine(from: s.pickup.address, to: s.dropoff.address, compact: true),
+              if (live && ProgressSteps.stage(s.status) != null) ProgressSteps(s.status),
+              const Divider(),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text.rich(
+                      TextSpan(
+                        text: 'سعر النقل المقترح ',
+                        style: text.bodyMedium?.muted,
+                        children: [
+                          TextSpan(
+                            text: s.askedFee.label,
+                            style: text.titleMedium?.bold.copyWith(color: Brand.navy),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const Icon(Icons.chevron_left_rounded, color: Brand.muted),
+                ],
               ),
             ],
           ),

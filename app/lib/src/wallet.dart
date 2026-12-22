@@ -1,6 +1,5 @@
 import 'dart:math';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:torod_core/torod_core.dart';
 
@@ -16,12 +15,17 @@ class WalletTab extends StatelessWidget {
       builder: (context, wallet, refresh) {
         final text = Theme.of(context).textTheme;
         final owes = wallet.balance.piastres < 0;
+        // Newest first, one heading per day.
+        final days = <String, List<WalletLine>>{};
+        for (final l in wallet.history) {
+          days.putIfAbsent(_day(l.at), () => []).add(l);
+        }
         return PageBody(
           onRefresh: refresh,
           actions: [
             if (owes) _PayDebt(wallet.balance, refresh),
             if (wallet.balance.piastres >= 1000)
-              FilledButton(
+              FilledButton.icon(
                 onPressed: () async {
                   final done = await showModalBottomSheet<bool>(
                     context: context,
@@ -31,62 +35,153 @@ class WalletTab extends StatelessWidget {
                   );
                   if (done ?? false) await refresh();
                 },
-                child: const Text('اسحب رصيدي'),
+                icon: const Icon(Icons.north_east_rounded),
+                label: const Text('اسحب رصيدي'),
               ),
           ],
           children: [
-            Text(owes ? 'عليك' : 'رصيدك المتاح', style: text.titleMedium?.muted),
-            Text(
-              Money(wallet.balance.piastres.abs()).label,
-              style: text.displaySmall?.bold.copyWith(color: owes ? Brand.bad.$1 : Brand.navy),
-            ),
-            if (owes) const NoteBox('سدده أونلاين دلوقتي، أو هيتخصم من أول أرباح ليك.', tone: Tone.bad),
-            if (wallet.held.piastres > 0)
-              NoteBox(
-                'أرباح شحنات لسه شغالة. بتنزل في رصيدك أول ما الشحنة تتسلم.',
-                title: 'محجوز ليك ${wallet.held.label}',
-                tone: Tone.held,
+            _BalanceCard(wallet),
+            if (owes)
+              const NoteBox(
+                'سدده أونلاين دلوقتي، أو هيتخصم من أول أرباح ليك.',
+                tone: Tone.bad,
+                icon: Icons.info_outline_rounded,
               ),
             if (wallet.transfers.isNotEmpty)
-              SectionCard(
-                title: 'تحويلات ليك',
-                children: [
-                  for (final t in wallet.transfers)
-                    Row(
-                      children: [
-                        Expanded(child: Text('${t.label} · ${t.amount.label}\n${timeLabel(t.at)}')),
-                        ToneChip(t.statusLabel, t.tone),
-                      ],
-                    ),
-                ],
-              ),
+              ListGroup(title: 'تحويلات ليك', [
+                for (final t in wallet.transfers)
+                  ActionTile(
+                    icon: t.isRefund ? Icons.replay_rounded : Icons.north_east_rounded,
+                    tone: t.tone,
+                    title: '${t.label} · ${t.amount.label}',
+                    subtitle: timeLabel(t.at),
+                    trailing: ToneChip(t.statusLabel, t.tone),
+                  ),
+              ]),
             if (wallet.history.isEmpty)
               const EmptyState(
                 icon: Icons.account_balance_wallet_outlined,
                 title: 'لسه مفيش حركات',
                 text: 'أرباحك من البيع والنقل هتظهر هنا.',
               )
-            else
-              SectionCard(
-                title: 'الحركات',
-                children: [
-                  for (final l in wallet.history)
-                    Row(
-                      children: [
-                        Expanded(child: Text('${l.label}\n${timeLabel(l.at)}')),
-                        Text(
-                          l.amount.label,
-                          style: text.titleMedium?.bold.copyWith(
-                            color: l.amount.piastres > 0 ? Brand.good.$1 : Brand.navy,
-                          ),
+            else ...[
+              Text('الحركات', style: text.titleLarge),
+              for (final MapEntry(key: day, value: lines) in days.entries)
+                ListGroup(title: day, [
+                  for (final l in lines)
+                    ActionTile(
+                      icon: l.amount.piastres > 0 ? Icons.south_west_rounded : Icons.north_east_rounded,
+                      tone: l.amount.piastres > 0 ? Tone.good : Tone.calm,
+                      title: l.label,
+                      subtitle: _clock(l.at),
+                      trailing: Text(
+                        l.amount.label,
+                        style: text.titleMedium?.bold.copyWith(
+                          color: l.amount.piastres > 0 ? Brand.good.$1 : Brand.navy,
                         ),
-                      ],
+                      ),
                     ),
-                ],
-              ),
+                ]),
+            ],
           ],
         );
       },
+    );
+  }
+
+  static String _day(DateTime t) {
+    final now = DateTime.now();
+    final days = DateTime(now.year, now.month, now.day).difference(DateTime(t.year, t.month, t.day)).inDays;
+    return switch (days) {
+      0 => 'النهارده',
+      1 => 'امبارح',
+      _ => '${t.day}/${t.month}/${t.year}',
+    };
+  }
+
+  static String _clock(DateTime t) {
+    final hour = t.hour % 12 == 0 ? 12 : t.hour % 12;
+    return '$hour:${t.minute.toString().padLeft(2, '0')} ${t.hour < 12 ? 'ص' : 'م'}';
+  }
+}
+
+/// The balance, big, on a navy card; dark red when it is owed.
+class _BalanceCard extends StatelessWidget {
+  const _BalanceCard(this.wallet);
+  final Wallet wallet;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final owes = wallet.balance.piastres < 0;
+    return Container(
+      padding: const EdgeInsets.all(22),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topRight,
+          end: Alignment.bottomLeft,
+          colors: owes ? [Brand.bad.$1, const Color(0xFF5E0F0F)] : const [Brand.navy, Brand.navyDeep],
+        ),
+        borderRadius: BorderRadius.circular(Brand.radius + 8),
+        boxShadow: Brand.lift,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 6,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  owes ? 'عليك' : 'رصيدك المتاح',
+                  style: text.titleMedium?.copyWith(color: Colors.white70),
+                ),
+              ),
+              const Icon(Icons.account_balance_wallet_rounded, color: Colors.white54),
+            ],
+          ),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: AlignmentDirectional.centerStart,
+            child: Text(
+              Money(wallet.balance.piastres.abs()).label,
+              style: text.displaySmall?.bold.copyWith(color: Colors.white),
+            ),
+          ),
+          if (wallet.held.piastres > 0) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(Brand.radiusSmall),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 10,
+                children: [
+                  const Icon(Icons.hourglass_top_rounded, color: Color(0xFFFFD580), size: 20),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'محجوز ليك ${wallet.held.label}',
+                          style: text.titleSmall?.bold.copyWith(color: Colors.white),
+                        ),
+                        Text(
+                          'أرباح شحنات لسه شغالة. بتنزل في رصيدك أول ما الشحنة تتسلم.',
+                          style: text.bodySmall?.copyWith(color: Colors.white70),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -227,21 +322,10 @@ class _WithdrawSheetState extends State<_WithdrawSheet> with ActionRunner {
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(16, 24, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
-      child: Column(
-        key: ValueKey(_reviewing),
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 12,
-        children: [
-          Text(
-            _reviewing ? 'راجع وأكد السحب' : 'سحب الرصيد',
-            style: Theme.of(context).textTheme.titleLarge?.bold,
-          ),
-          ..._reviewing ? _reviewStep() : _detailsStep(),
-        ],
-      ),
+    return SheetBody(
+      key: ValueKey(_reviewing),
+      title: _reviewing ? 'راجع وأكد السحب' : 'سحب الرصيد',
+      children: _reviewing ? _reviewStep() : _detailsStep(),
     );
   }
 
@@ -249,15 +333,26 @@ class _WithdrawSheetState extends State<_WithdrawSheet> with ActionRunner {
     TextField(
       controller: _amount,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
-      decoration: const InputDecoration(labelText: 'المبلغ', suffixText: 'جنيه'),
+      style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: Brand.navy),
+      decoration: InputDecoration(
+        labelText: 'المبلغ',
+        suffixText: 'جنيه',
+        helperText: 'رصيدك ${widget.balance.label}',
+        prefixIcon: const Icon(Icons.payments_outlined),
+      ),
     ),
-    const Text('تستلم على إيه؟'),
+    Text('تستلم على إيه؟', style: Theme.of(context).textTheme.titleMedium?.bold),
     Wrap(
       spacing: 8,
       runSpacing: 8,
       children: [
         for (final m in PayoutMethod.values)
           ChoiceChip(
+            avatar: Icon(
+              m.isBank ? Icons.account_balance_outlined : Icons.phone_iphone_rounded,
+              size: 18,
+              color: _method == m ? Colors.white : Brand.navy,
+            ),
             label: Text(m.label),
             selected: _method == m,
             onSelected: (_) => setState(() {
@@ -271,7 +366,10 @@ class _WithdrawSheetState extends State<_WithdrawSheet> with ActionRunner {
       DropdownButtonFormField<String>(
         initialValue: _bank,
         isExpanded: true,
-        decoration: const InputDecoration(labelText: 'البنك'),
+        decoration: const InputDecoration(
+          labelText: 'البنك',
+          prefixIcon: Icon(Icons.account_balance_outlined),
+        ),
         items: [
           for (final MapEntry(:key, :value) in banks.entries)
             DropdownMenuItem(value: key, child: Text(value)),
@@ -282,42 +380,47 @@ class _WithdrawSheetState extends State<_WithdrawSheet> with ActionRunner {
       controller: _number,
       textDirection: TextDirection.ltr,
       keyboardType: _method.isBank ? TextInputType.text : TextInputType.phone,
-      decoration: InputDecoration(labelText: _method.isBank ? 'رقم الحساب الدولي (IBAN)' : 'رقم المحفظة'),
+      decoration: InputDecoration(
+        labelText: _method.isBank ? 'رقم الحساب الدولي (IBAN)' : 'رقم المحفظة',
+        prefixIcon: const Icon(Icons.numbers_rounded),
+      ),
     ),
     if (_method.needsHolder)
       TextField(
         controller: _holder,
-        decoration: const InputDecoration(labelText: 'اسم صاحب الحساب زي ما هو في البنك'),
+        decoration: const InputDecoration(
+          labelText: 'اسم صاحب الحساب زي ما هو في البنك',
+          prefixIcon: Icon(Icons.person_outline_rounded),
+        ),
       ),
-    if (_problem case final problem?) NoteBox(problem, tone: Tone.bad),
-    const Text('هنبعتلك كود في رسالة عشان نتأكد إن أنت اللي بتسحب.'),
+    if (_problem case final problem?) NoteBox(problem, tone: Tone.bad, icon: Icons.error_outline_rounded),
+    const NoteBox('هنبعتلك كود في رسالة عشان نتأكد إن أنت اللي بتسحب.', icon: Icons.sms_outlined),
     FilledButton(onPressed: busy ? null : _review, child: const Text('التالي')),
   ];
 
   List<Widget> _reviewStep() => [
-    InfoRow('المبلغ', Money.parse(_amount.text)!.label, strong: true),
-    InfoRow('على', _method.isBank ? banks[_bank]! : _method.label),
-    InfoRow('الرقم', '\u200E$_to\u200E'),
-    if (_method.needsHolder) InfoRow('الاسم', _holder.text.trim()),
+    Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(color: Brand.calm.$2, borderRadius: BorderRadius.circular(Brand.radius + 4)),
+      child: Column(
+        spacing: 10,
+        children: [
+          InfoRow('المبلغ', Money.parse(_amount.text)!.label, strong: true),
+          InfoRow('على', _method.isBank ? banks[_bank]! : _method.label),
+          InfoRow('الرقم', '\u200E$_to\u200E'),
+          if (_method.needsHolder) InfoRow('الاسم', _holder.text.trim()),
+        ],
+      ),
+    ),
     const NoteBox(
       'رسوم التحويل عليك وبتحددها شركة الدفع، فممكن يوصلك أقل من المبلغ ده. '
       'راجع الرقم كويس، التحويل لرقم غلط صعب يرجع.',
       tone: Tone.held,
+      icon: Icons.warning_amber_rounded,
     ),
     if (_devCode case final code?)
       NoteBox('الكود التجريبي: $code', tone: Tone.held, icon: Icons.science_outlined),
-    TextField(
-      controller: _code,
-      keyboardType: TextInputType.number,
-      textDirection: TextDirection.ltr,
-      autofillHints: const [AutofillHints.oneTimeCode],
-      inputFormatters: [LengthLimitingTextInputFormatter(6)],
-      decoration: InputDecoration(
-        labelText: 'الكود اللي وصلك في رسالة',
-        errorText: _problem,
-        errorMaxLines: 3,
-      ),
-    ),
+    CodeField(controller: _code, label: 'الكود اللي وصلك في رسالة', error: _problem),
     FilledButton(onPressed: busy ? null : _withdraw, child: const Text('أكد السحب')),
     Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,

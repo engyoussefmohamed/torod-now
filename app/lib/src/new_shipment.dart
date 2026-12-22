@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:torod_core/torod_core.dart';
 
 import 'device.dart';
+import 'icons.dart';
 import 'map.dart';
 
 enum ShipmentKind {
@@ -144,11 +145,31 @@ class _NewShipmentPageState extends State<NewShipmentPage> with ActionRunner {
         appBar: AppBar(
           title: Text(widget.kind.title),
           bottom: PreferredSize(
-            preferredSize: const Size.fromHeight(4),
-            child: LinearProgressIndicator(
-              value: (_step + 1) / 3,
-              backgroundColor: Brand.line,
-              semanticsLabel: 'خطوة ${_step + 1} من 3',
+            preferredSize: const Size.fromHeight(36),
+            child: Semantics(
+              label: 'خطوة ${_step + 1} من 3',
+              excludeSemantics: true,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                child: Row(
+                  spacing: 6,
+                  children: [
+                    for (var i = 0; i < 3; i++)
+                      Expanded(
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 250),
+                          height: 6,
+                          decoration: BoxDecoration(
+                            color: i <= _step ? Brand.navy : Brand.line,
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                        ),
+                      ),
+                    const SizedBox(width: 6),
+                    Text('${_step + 1} من 3', style: Theme.of(context).textTheme.labelLarge?.bold.muted),
+                  ],
+                ),
+              ),
             ),
           ),
         ),
@@ -175,42 +196,154 @@ class _NewShipmentPageState extends State<NewShipmentPage> with ActionRunner {
 
   Widget _title(String title, [String? more]) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
+    spacing: 4,
     children: [
-      Text(title, style: Theme.of(context).textTheme.headlineSmall?.bold),
+      Text(title, style: Theme.of(context).textTheme.headlineSmall),
       if (more != null) Text(more, style: Theme.of(context).textTheme.bodyLarge?.muted),
     ],
   );
 
+  Widget _heading(String text) => Text(text, style: Theme.of(context).textTheme.titleMedium?.bold);
+
   List<Widget> _where() {
-    Widget place(String title, Place? value, {required bool pickup}) => Card(
-      clipBehavior: Clip.antiAlias,
-      child: ListTile(
-        minTileHeight: 72,
-        leading: Icon(pickup ? Icons.trip_origin : Icons.location_on, color: pickup ? Brand.navy : Brand.red),
-        title: Text(title),
-        subtitle: Text(value?.address ?? 'دوس عشان تحدد على الخريطة'),
-        trailing: Icon(value == null ? Icons.add_location_alt_outlined : Icons.edit_outlined),
-        onTap: () => _pick(pickup: pickup),
+    final text = Theme.of(context).textTheme;
+    Widget place(String title, Place? value, {required bool pickup}) => MergeSemantics(
+      child: Semantics(
+        button: true,
+        child: InkWell(
+          onTap: () => _pick(pickup: pickup),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+            child: Row(
+              spacing: 14,
+              children: [
+                pickup
+                    ? Container(
+                        width: 18,
+                        height: 18,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Brand.navy, width: 5),
+                        ),
+                      )
+                    : const Icon(Icons.location_on_rounded, color: Brand.red, size: 22),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 2,
+                    children: [
+                      Text(title, style: text.bodySmall?.muted),
+                      Text(
+                        value?.address ?? 'دوس عشان تحدد على الخريطة',
+                        style: value == null
+                            ? text.bodyLarge?.copyWith(color: Brand.muted)
+                            : text.bodyLarge?.bold,
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(
+                  value == null ? Icons.add_location_alt_outlined : Icons.edit_outlined,
+                  color: Brand.navy,
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
     return [
-      _title('من فين لفين؟'),
-      place('مكان الاستلام', _pickup, pickup: true),
-      place('مكان التسليم', _dropoff, pickup: false),
+      _title('من فين لفين؟', 'حدد المكانين على الخريطة واكتب العنوان بالتفصيل.'),
+      Card(
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          children: [
+            place('مكان الاستلام', _pickup, pickup: true),
+            const Divider(indent: 48),
+            place('مكان التسليم', _dropoff, pickup: false),
+          ],
+        ),
+      ),
+      if (_pickup != null && _dropoff != null)
+        const NoteBox(
+          'تمام. الناقلين القريبين من مكان الاستلام هيشوفوا شحنتك.',
+          tone: Tone.good,
+          icon: Icons.check_circle_outline_rounded,
+        ),
     ];
   }
 
-  Widget _choices<T>(List<T> values, T chosen, String Function(T) label, ValueChanged<T> pick) => Wrap(
-    spacing: 8,
-    runSpacing: 4,
-    children: [
-      for (final v in values)
-        ChoiceChip(label: Text(label(v)), selected: v == chosen, onSelected: (_) => setState(() => pick(v))),
-    ],
+  /// Choices as tiles, three to a row.
+  Widget _tiles<T>(
+    List<T> values,
+    T chosen,
+    String Function(T) label,
+    IconData Function(T) icon,
+    ValueChanged<T> pick, {
+    String Function(T)? hint,
+  }) => LayoutBuilder(
+    builder: (context, box) {
+      final width = (box.maxWidth - 16) / 3;
+      final text = Theme.of(context).textTheme;
+      return Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final v in values)
+            SizedBox(
+              width: width,
+              child: MergeSemantics(
+                child: Semantics(
+                  selected: v == chosen,
+                  button: true,
+                  child: Material(
+                    color: v == chosen ? Brand.navy : Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(Brand.radius),
+                      side: BorderSide(color: v == chosen ? Brand.navy : Brand.line, width: 1.5),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: () => setState(() => pick(v)),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+                        child: Column(
+                          spacing: 4,
+                          children: [
+                            Icon(icon(v), color: v == chosen ? Colors.white : Brand.navy),
+                            Text(
+                              label(v),
+                              textAlign: TextAlign.center,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: text.bodyMedium?.bold.copyWith(
+                                color: v == chosen ? Colors.white : Brand.navy,
+                              ),
+                            ),
+                            if (hint != null)
+                              Text(
+                                hint(v),
+                                textAlign: TextAlign.center,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: text.labelSmall?.copyWith(
+                                  color: v == chosen ? Colors.white70 : Brand.muted,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      );
+    },
   );
 
   List<Widget> _goods() {
-    final heading = Theme.of(context).textTheme.titleMedium?.bold;
     return [
       _title('هتنقل إيه؟', 'الوصف والصور الواضحة بتجيب أسعار أحسن.'),
       TextField(
@@ -219,61 +352,55 @@ class _NewShipmentPageState extends State<NewShipmentPage> with ActionRunner {
         decoration: const InputDecoration(
           labelText: 'وصف الشحنة',
           hintText: 'مثلًا: تلاجة 12 قدم',
+          prefixIcon: Icon(Icons.edit_note_rounded),
           counterText: '',
         ),
       ),
-      Text('النوع', style: heading),
-      _choices(GoodsCategory.values, _category, (c) => c.label, (c) => _category = c),
+      _heading('النوع'),
+      _tiles(GoodsCategory.values, _category, (c) => c.label, (c) => c.icon, (c) => _category = c),
       TextField(
         controller: _weight,
         keyboardType: TextInputType.number,
-        decoration: const InputDecoration(labelText: 'الوزن التقريبي', suffixText: 'كيلو'),
-      ),
-      Text('محتاج عربية إيه؟', style: heading),
-      _choices(VehicleKind.values, _vehicle, (v) => v.label, (v) => _vehicle = v),
-      Text(_vehicle.hint, style: Theme.of(context).textTheme.bodyMedium?.muted),
-      Text('صور الشحنة', style: heading),
-      if (_photos.isNotEmpty)
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (final photo in _photos)
-              Stack(
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: Image.memory(photo.bytes, width: 96, height: 96, fit: BoxFit.cover),
-                  ),
-                  PositionedDirectional(
-                    top: 0,
-                    end: 0,
-                    child: IconButton.filled(
-                      tooltip: 'شيل الصورة',
-                      icon: const Icon(Icons.close, size: 18),
-                      onPressed: () => setState(() => _photos.remove(photo)),
-                    ),
-                  ),
-                ],
-              ),
-          ],
+        decoration: const InputDecoration(
+          labelText: 'الوزن التقريبي',
+          suffixText: 'كيلو',
+          prefixIcon: Icon(Icons.scale_outlined),
         ),
+      ),
+      _heading('محتاج عربية إيه؟'),
+      _tiles(
+        VehicleKind.values,
+        _vehicle,
+        (v) => v.label,
+        (v) => v.icon,
+        (v) => _vehicle = v,
+        hint: (v) => v.hint,
+      ),
+      _heading('صور الشحنة'),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final photo in _photos)
+            PhotoThumb(photo.bytes, onRemove: () => setState(() => _photos.remove(photo))),
+        ],
+      ),
       if (_photos.length < 8)
         Row(
-          spacing: 8,
+          spacing: 10,
           children: [
             Expanded(
-              child: OutlinedButton.icon(
-                onPressed: busy ? null : () => _addPhoto(camera: true),
-                icon: const Icon(Icons.photo_camera_outlined),
-                label: const Text('صوّر'),
+              child: AddPhotoTile(
+                icon: Icons.photo_camera_outlined,
+                label: 'صوّر',
+                onTap: busy ? null : () => _addPhoto(camera: true),
               ),
             ),
             Expanded(
-              child: OutlinedButton.icon(
-                onPressed: busy ? null : () => _addPhoto(camera: false),
-                icon: const Icon(Icons.photo_library_outlined),
-                label: const Text('من الصور'),
+              child: AddPhotoTile(
+                icon: Icons.photo_library_outlined,
+                label: 'من الصور',
+                onTap: busy ? null : () => _addPhoto(camera: false),
               ),
             ),
           ],
@@ -286,19 +413,33 @@ class _NewShipmentPageState extends State<NewShipmentPage> with ActionRunner {
     keyboardType: const TextInputType.numberWithOptions(decimal: true),
     inputFormatters: [LengthLimitingTextInputFormatter(12)],
     onChanged: (_) => setState(() {}),
-    decoration: InputDecoration(labelText: label, suffixText: 'جنيه', helperText: helper, helperMaxLines: 2),
+    decoration: InputDecoration(
+      labelText: label,
+      suffixText: 'جنيه',
+      helperText: helper,
+      helperMaxLines: 2,
+      prefixIcon: const Icon(Icons.sell_outlined),
+    ),
+  );
+
+  Widget _feeField({String? helper}) => PriceStepper(
+    controller: _fee,
+    label: 'سعر النقل المقترح',
+    helper: helper,
+    onChanged: () => setState(() {}),
   );
 
   List<Widget> _money() {
     if (!_isSale) {
       return [
         _title('تحب تدفع كام في النقل؟', 'ده سعر مبدئي. الناقلين ممكن يقبلوه أو يبعتوا سعر تاني.'),
-        _amount(_fee, 'سعر النقل المقترح'),
+        _feeField(),
       ];
     }
     final receiving = widget.kind == ShipmentKind.receive;
     final price = Money.parse(_price.text);
     final fee = Money.parse(_fee.text);
+    final text = Theme.of(context).textTheme;
     return [
       _title('الفلوس', 'المشتري بيدفع مقدم، والمبلغ بيتحجز لحد ما يستلم.'),
       _amount(_price, 'تمن البضاعة'),
@@ -306,10 +447,13 @@ class _NewShipmentPageState extends State<NewShipmentPage> with ActionRunner {
         controller: _phone,
         keyboardType: TextInputType.phone,
         textDirection: TextDirection.ltr,
-        decoration: InputDecoration(labelText: receiving ? 'موبايل البايع' : 'موبايل المشتري'),
+        decoration: InputDecoration(
+          labelText: receiving ? 'موبايل البايع' : 'موبايل المشتري',
+          prefixIcon: const Icon(Icons.phone_iphone_rounded),
+        ),
       ),
-      _amount(_fee, 'سعر النقل المقترح', helper: 'الناقلين ممكن يقبلوه أو يبعتوا سعر تاني.'),
-      Text('مين يدفع النقل؟', style: Theme.of(context).textTheme.titleMedium?.bold),
+      _feeField(helper: 'الناقلين ممكن يقبلوه أو يبعتوا سعر تاني.'),
+      _heading('مين يدفع النقل؟'),
       SegmentedButton<FeePayer>(
         segments: [for (final p in FeePayer.values) ButtonSegment(value: p, label: Text(p.label))],
         selected: {_payer},
@@ -317,12 +461,28 @@ class _NewShipmentPageState extends State<NewShipmentPage> with ActionRunner {
         onSelectionChanged: (p) => setState(() => _payer = p.single),
       ),
       if (price != null && fee != null)
-        SectionCard(
-          title: 'لو النقل طلع بالسعر ده',
-          children: [
-            InfoRow('المشتري هيدفع', Money(price.piastres + fee.piastres - _sellerShare(fee)).label),
-            InfoRow('البايع هياخد', Money(price.piastres - _sellerShare(fee)).label),
-          ],
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: Brand.calm.$2,
+            borderRadius: BorderRadius.circular(Brand.radius + 4),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 12,
+            children: [
+              Row(
+                spacing: 8,
+                children: [
+                  const Icon(Icons.receipt_long_outlined, color: Brand.navy),
+                  Text('لو النقل طلع بالسعر ده', style: text.titleMedium?.bold),
+                ],
+              ),
+              InfoRow('المشتري هيدفع', Money(price.piastres + fee.piastres - _sellerShare(fee)).label),
+              const Divider(color: Color(0xFFC9D3E6)),
+              InfoRow('البايع هياخد', Money(price.piastres - _sellerShare(fee)).label, strong: true),
+            ],
+          ),
         ),
     ];
   }
