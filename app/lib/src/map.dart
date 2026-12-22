@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart' hide Path;
 import 'package:material_ui/material_ui.dart';
@@ -65,9 +67,30 @@ class _TorodMapState extends State<TorodMap> {
 
   List<LatLng> get _ends => [?widget.pickup, ?widget.dropoff];
 
+  /// The road between the two ends, once it is known.
+  Road? _road;
+
+  @override
+  void initState() {
+    super.initState();
+    _findRoad();
+  }
+
+  Future<void> _findRoad() async {
+    final (from, to) = (widget.pickup, widget.dropoff);
+    if (from == null || to == null || from == to) {
+      if (_road != null) setState(() => _road = null);
+      return;
+    }
+    final road = await Geo.road(from.latitude, from.longitude, to.latitude, to.longitude);
+    // Still the same two ends?
+    if (mounted && widget.pickup == from && widget.dropoff == to) setState(() => _road = road);
+  }
+
   @override
   void didUpdateWidget(TorodMap old) {
     super.didUpdateWidget(old);
+    if (old.pickup != widget.pickup || old.dropoff != widget.dropoff) unawaited(_findRoad());
     final zoom = _controller.camera.zoom < 14 ? 15.0 : _controller.camera.zoom;
     if (widget.me case final me? when me != old.me) _controller.move(me, 15);
     if (widget.focus case final focus? when focus != old.focus) _controller.move(focus, zoom);
@@ -116,14 +139,24 @@ class _TorodMapState extends State<TorodMap> {
         if (ends.length == 2)
           PolylineLayer(
             polylines: [
-              Polyline(
-                points: ends,
-                strokeWidth: 5,
-                color: Brand.navy,
-                borderStrokeWidth: 2,
-                borderColor: Colors.white,
-                pattern: StrokePattern.dashed(segments: const [14, 9]),
-              ),
+              if (_road case final road?)
+                Polyline(
+                  points: [for (final (lat, lng) in road.points) LatLng(lat, lng)],
+                  strokeWidth: 5,
+                  color: Brand.navy,
+                  borderStrokeWidth: 2,
+                  borderColor: Colors.white,
+                )
+              else
+                // Until the road is known, or when it can't be: a straight dashed line.
+                Polyline(
+                  points: ends,
+                  strokeWidth: 5,
+                  color: Brand.navy,
+                  borderStrokeWidth: 2,
+                  borderColor: Colors.white,
+                  pattern: StrokePattern.dashed(segments: const [14, 9]),
+                ),
             ],
           ),
         MarkerLayer(
@@ -171,10 +204,52 @@ class _TorodMapState extends State<TorodMap> {
               ),
           ],
         ),
+        if (_road case final road? when ends.length == 2)
+          Align(
+            alignment: AlignmentDirectional.topStart,
+            child: Padding(padding: const EdgeInsets.all(12), child: RoadChip(road)),
+          ),
         SimpleAttributionLayer.singleLink(text: 'OpenStreetMap contributors'),
       ],
     );
   }
+}
+
+/// How long the road is, and about how long it takes.
+class RoadChip extends StatelessWidget {
+  const RoadChip(this.road, {super.key});
+
+  final Road road;
+
+  static String km(double km) => km < 1 ? 'أقل من كيلو' : '${km.round()} كم';
+
+  static String time(int minutes) => minutes < 60
+      ? '$minutes دقيقة'
+      : '${minutes ~/ 60} ساعة${minutes % 60 == 0 ? '' : ' و${minutes % 60} دقيقة'}';
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    container: true,
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(Brand.radiusSmall),
+        boxShadow: Brand.lift,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 6,
+        children: [
+          const Icon(Icons.route_rounded, size: 18, color: Brand.navy),
+          Text(
+            '${km(road.km)} · ${time(road.minutes)}',
+            style: const TextStyle(color: Brand.navy, fontSize: 13, fontWeight: FontWeight.w700),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 /// Where the shipment is picked up: a navy ring.
@@ -384,20 +459,92 @@ class PlacePickerPage extends StatefulWidget {
 class _PlacePickerPageState extends State<PlacePickerPage> with ActionRunner {
   late LatLng? _point = widget.initial?.point;
 
-  /// Where to move the map: only for taps and "my place", not for drags.
+  /// Where to move the map: only for taps, search and "my place", not for drags.
   late LatLng? _focus = widget.initial?.point;
   late final _address = TextEditingController(text: widget.initial?.address);
+  final _query = TextEditingController();
+  final _queryFocus = FocusNode();
+
+  List<FoundPlace> _found = const [];
+
+  /// Whether the list of places shows under the search field.
+  bool _open = false;
+  bool _searching = false;
+  Timer? _searchSoon;
+
+  /// The words this page wrote in the address field itself, so it may replace them.
+  String? _wroteAddress;
+  Timer? _addressSoon;
 
   @override
   void dispose() {
+    _searchSoon?.cancel();
+    _addressSoon?.cancel();
     _address.dispose();
+    _query.dispose();
+    _queryFocus.dispose();
     super.dispose();
+  }
+
+  void _moveTo(LatLng point, {bool jump = true}) {
+    setState(() {
+      _point = point;
+      _open = false;
+      if (jump) _focus = point;
+    });
+    _describeSoon(point);
+  }
+
+  /// Fills the address from the map, unless the person wrote one.
+  void _describeSoon(LatLng point) {
+    if (!widget.needsAddress || !Geo.canSearch) return;
+    final text = _address.text.trim();
+    if (text.isNotEmpty && text != _wroteAddress) return;
+    _addressSoon?.cancel();
+    _addressSoon = Timer(const Duration(milliseconds: 900), () async {
+      final words = await Geo.address(point.latitude, point.longitude);
+      final now = _address.text.trim();
+      if (!mounted || words == null || _point != point || (now.isNotEmpty && now != _wroteAddress)) return;
+      _wroteAddress = words;
+      _address.text = words;
+    });
+  }
+
+  void _searchSoonFor(String text) {
+    _searchSoon?.cancel();
+    if (text.trim().length < 2) {
+      return setState(() {
+        _found = const [];
+        _searching = false;
+      });
+    }
+    setState(() => _searching = _open = true);
+    _searchSoon = Timer(const Duration(milliseconds: 500), () async {
+      final found = await Geo.search(text);
+      if (!mounted || _query.text != text) return;
+      setState(() {
+        _found = found;
+        _searching = false;
+      });
+    });
+  }
+
+  void _pick(FoundPlace place) {
+    _queryFocus.unfocus();
+    _query.text = place.name;
+    _open = false;
+    final text = _address.text.trim();
+    if (widget.needsAddress && (text.isEmpty || text == _wroteAddress)) {
+      _wroteAddress = place.address;
+      _address.text = place.address;
+    }
+    setState(() => _point = _focus = LatLng(place.lat, place.lng));
   }
 
   Future<void> _useMyLocation() async {
     LatLng? found;
-    if (await run(() async => found = await currentLocation()) && mounted) {
-      setState(() => _point = _focus = found);
+    if (await run(() async => found = await currentLocation()) && mounted && found != null) {
+      _moveTo(found!);
     }
   }
 
@@ -407,6 +554,76 @@ class _PlacePickerPageState extends State<PlacePickerPage> with ActionRunner {
     if (point == null) return say('حرّك الخريطة أو دوس عليها عشان تحدد المكان.');
     if (widget.needsAddress && address.length < 3) return say('اكتب العنوان بالتفصيل.');
     Navigator.pop(context, Place(lat: point.latitude, lng: point.longitude, address: address));
+  }
+
+  Widget _search(BuildContext context) {
+    final typed = _query.text.trim().length >= 2;
+    return Material(
+      color: Colors.white,
+      elevation: 3,
+      shadowColor: const Color(0x330A1730),
+      borderRadius: BorderRadius.circular(Brand.radius),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _query,
+            focusNode: _queryFocus,
+            onChanged: _searchSoonFor,
+            textInputAction: TextInputAction.search,
+            decoration: InputDecoration(
+              hintText: 'دوّر على منطقة أو شارع',
+              prefixIcon: const Icon(Icons.search_rounded),
+              suffixIcon: _query.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'امسح',
+                      icon: const Icon(Icons.close_rounded),
+                      onPressed: () {
+                        _query.clear();
+                        _searchSoonFor('');
+                      },
+                    ),
+              filled: true,
+              fillColor: Colors.white,
+              border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
+            ),
+          ),
+          if (typed && _open) ...[
+            const Divider(height: 1),
+            if (_searching && _found.isEmpty)
+              const Padding(padding: EdgeInsets.all(16), child: LinearProgressIndicator())
+            else if (_found.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text('مالقيناش مكان بالاسم ده. جرّب اسم تاني أو حرّك الخريطة.'),
+              )
+            else
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 280),
+                child: ListView(
+                  shrinkWrap: true,
+                  padding: EdgeInsets.zero,
+                  children: [
+                    for (final place in _found)
+                      ListTile(
+                        leading: const Icon(Icons.place_outlined, color: Brand.navy),
+                        title: Text(place.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        subtitle: place.address.isEmpty
+                            ? null
+                            : Text(place.address, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        onTap: () => _pick(place),
+                      ),
+                  ],
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
   }
 
   @override
@@ -423,8 +640,12 @@ class _PlacePickerPageState extends State<PlacePickerPage> with ActionRunner {
                   Positioned.fill(
                     child: TorodMap(
                       focus: _focus,
-                      onTap: (p) => setState(() => _point = _focus = p),
-                      onMoved: (p) => setState(() => _point = p),
+                      onTap: (p) {
+                        _queryFocus.unfocus();
+                        _open = false;
+                        _moveTo(p);
+                      },
+                      onMoved: (p) => _moveTo(p, jump: false),
                     ),
                   ),
                   // The pin stands on the middle of the map.
@@ -440,6 +661,7 @@ class _PlacePickerPageState extends State<PlacePickerPage> with ActionRunner {
                       ),
                     ),
                   ),
+                  if (Geo.canSearch) Positioned(top: 12, left: 16, right: 16, child: _search(context)),
                   PositionedDirectional(
                     end: 16,
                     bottom: 16,
