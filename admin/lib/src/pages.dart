@@ -76,27 +76,19 @@ class _CarrierCardState extends State<_CarrierCard> with ActionRunner {
             onPressed: busy ? null : onTap,
             child: Text(label),
           );
+    final style = Theme.of(context).textTheme;
     return SectionCard(
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                '$name · \u200E${row['phone']}',
-                style: Theme.of(context).textTheme.titleMedium?.bold,
-              ),
-            ),
-            ToneChip(status.label, status.tone),
-          ],
-        ),
-        if (row['note'] != null) Text('ملاحظة: ${row['note']}'),
+        _Person(name: name, phone: row['phone'] as String, chip: ToneChip(status.label, status.tone)),
+        if (row['note'] != null) NoteBox('ملاحظة: ${row['note']}', tone: Tone.held),
+        Text('أوراق الشخص', style: style.titleSmall?.bold.muted),
         Wrap(
-          spacing: 8,
-          runSpacing: 8,
+          spacing: 10,
+          runSpacing: 10,
           children: [
-            ServerImage(row['idFront'] as String, size: 120, label: 'وش البطاقة'),
-            ServerImage(row['idBack'] as String, size: 120, label: 'ضهر البطاقة'),
-            ServerImage(row['selfie'] as String, size: 120, label: 'الصورة الشخصية'),
+            ServerImage(row['idFront'] as String, size: 132, label: 'وش البطاقة'),
+            ServerImage(row['idBack'] as String, size: 132, label: 'ضهر البطاقة'),
+            ServerImage(row['selfie'] as String, size: 132, label: 'الصورة الشخصية'),
           ],
         ),
         Wrap(
@@ -109,27 +101,38 @@ class _CarrierCardState extends State<_CarrierCard> with ActionRunner {
             if (status == ReviewStatus.approved) small('وقّفه', () => _setPerson('suspended', askWhy: true)),
           ],
         ),
-        for (final v in vehicles) ...[
-          const Divider(height: 1),
-          Wrap(
-            spacing: 12,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              ServerImage(v.licence!, size: 72, label: 'الرخصة'),
-              Text('${v.kind.label} · ${v.plate}'),
-              ToneChip(v.status.label, v.status.tone),
-              if (v.status != ReviewStatus.approved)
-                small(
-                  'وثّق العربية',
-                  () => _patch('/admin/vehicles/${v.id}', {'status': 'approved'}),
-                  main: true,
+        for (final v in vehicles)
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Brand.ground,
+              borderRadius: BorderRadius.circular(Brand.radiusSmall),
+            ),
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 10,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                ServerImage(v.licence!, size: 72, label: 'الرخصة'),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 4,
+                  children: [
+                    Text('${v.kind.label} · ${v.plate}', style: style.bodyLarge?.bold),
+                    ToneChip(v.status.label, v.status.tone),
+                  ],
                 ),
-              if (v.status != ReviewStatus.rejected)
-                small('ارفض العربية', () => _patch('/admin/vehicles/${v.id}', {'status': 'rejected'})),
-            ],
+                if (v.status != ReviewStatus.approved)
+                  small(
+                    'وثّق العربية',
+                    () => _patch('/admin/vehicles/${v.id}', {'status': 'approved'}),
+                    main: true,
+                  ),
+                if (v.status != ReviewStatus.rejected)
+                  small('ارفض العربية', () => _patch('/admin/vehicles/${v.id}', {'status': 'rejected'})),
+              ],
+            ),
           ),
-        ],
       ],
     );
   }
@@ -153,23 +156,55 @@ class DisputesPage extends StatelessWidget {
               title: 'مفيش بلاغات',
               text: 'أي بلاغ جديد هيظهر هنا.',
             ),
-          for (final row in rows)
-            Card(
-              clipBehavior: Clip.antiAlias,
-              child: ListTile(
-                title: Text('شحنة رقم ${row['shipmentId']}: ${row['reason']}'),
-                subtitle: Text(_at(row['at'])),
-                trailing: row['status'] == 'open'
-                    ? const ToneChip('محتاج قرار', Tone.bad)
-                    : const ToneChip('اتقفل', Tone.good),
-                onTap: () async {
-                  await openReview(context, row['shipmentId'] as int);
-                  await refresh();
-                },
-              ),
-            ),
+          if (rows.isNotEmpty)
+            ListGroup([
+              for (final row in rows)
+                ActionTile(
+                  icon: row['status'] == 'open' ? Icons.report_gmailerrorred_rounded : Icons.task_alt_rounded,
+                  tone: row['status'] == 'open' ? Tone.bad : Tone.good,
+                  title: 'شحنة رقم ${row['shipmentId']}: ${row['reason']}',
+                  subtitle: _at(row['at']),
+                  trailing: row['status'] == 'open'
+                      ? const ToneChip('محتاج قرار', Tone.bad)
+                      : const ToneChip('اتقفل', Tone.good),
+                  onTap: () async {
+                    await openReview(context, row['shipmentId'] as int);
+                    await refresh();
+                  },
+                ),
+            ]),
         ],
       ),
+    );
+  }
+}
+
+/// A person's initial, name and phone, with their state on the end.
+class _Person extends StatelessWidget {
+  const _Person({required this.name, required this.phone, required this.chip});
+
+  final String name;
+  final String phone;
+  final Widget chip;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Theme.of(context).textTheme;
+    return Row(
+      spacing: 12,
+      children: [
+        Avatar(name),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(name, style: style.titleMedium?.bold),
+              Text('\u200E$phone', style: style.bodyMedium?.muted),
+            ],
+          ),
+        ),
+        chip,
+      ],
     );
   }
 }
@@ -299,18 +334,16 @@ class _UserCardState extends State<_UserCard> with ActionRunner {
     final carrier = row['carrier'] as String?;
     return SectionCard(
       children: [
-        Row(
-          spacing: 8,
-          children: [
-            Expanded(
-              child: Text(
-                '$name · \u200E${row['phone']}',
-                style: Theme.of(context).textTheme.titleMedium?.bold,
-              ),
-            ),
-            if (role != 'user') ToneChip(_roles[role]!, Tone.held),
-            if (blocked) const ToneChip('موقوف', Tone.bad),
-          ],
+        _Person(
+          name: name,
+          phone: row['phone'] as String,
+          chip: Wrap(
+            spacing: 6,
+            children: [
+              if (role != 'user') ToneChip(_roles[role]!, Tone.held),
+              if (blocked) const ToneChip('موقوف', Tone.bad),
+            ],
+          ),
         ),
         InfoRow('الرصيد', Money(row['balance'] as int).label),
         if (carrier != null) InfoRow('ناقل', ReviewStatus.values.byName(carrier).label),
@@ -389,23 +422,23 @@ class _ShipmentList extends StatelessWidget {
               title: 'مفيش شحنات',
               text: 'لو بتدوّر، جرب رقم أو كلمة تانية.',
             ),
-          for (final row in rows)
-            Builder(
-              builder: (context) {
-                final status = ShipmentStatus.of(row['status'] as String);
-                return Card(
-                  clipBehavior: Clip.antiAlias,
-                  child: ListTile(
-                    title: Text('${row['id']} · ${row['description']}'),
-                    subtitle: Text(
-                      'البضاعة ${Money(row['goodsPrice'] as int).label} · ${_at(row['createdAt'])}',
-                    ),
-                    trailing: ToneChip(status.label, status.tone),
-                    onTap: () => openReview(context, row['id'] as int),
-                  ),
-                );
-              },
-            ),
+          if (rows.isNotEmpty)
+            ListGroup([
+              for (final row in rows)
+                Builder(
+                  builder: (context) {
+                    final status = ShipmentStatus.of(row['status'] as String);
+                    return ActionTile(
+                      icon: Icons.inventory_2_outlined,
+                      tone: status.tone,
+                      title: '${row['id']} · ${row['description']}',
+                      subtitle: 'البضاعة ${Money(row['goodsPrice'] as int).label} · ${_at(row['createdAt'])}',
+                      trailing: ToneChip(status.label, status.tone),
+                      onTap: () => openReview(context, row['id'] as int),
+                    );
+                  },
+                ),
+            ]),
         ],
       ),
     );
@@ -467,87 +500,133 @@ class _ReviewState extends State<_Review> with ActionRunner {
   Widget build(BuildContext context) {
     final s = widget.shipment;
     final deal = s.money;
-    Widget choice(String title, String effect, String outcome) => Card(
-      clipBehavior: Clip.antiAlias,
-      child: ListTile(
-        title: Text(title),
-        subtitle: Text(effect),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: busy ? null : () => _resolve(outcome, title),
-      ),
+    final style = Theme.of(context).textTheme;
+    Widget choice(String title, String effect, String outcome, IconData icon, Tone tone) => ActionTile(
+      icon: icon,
+      tone: tone,
+      title: title,
+      subtitle: effect,
+      onTap: busy ? null : () => _resolve(outcome, title),
     );
-    String person(Party? p) => p == null ? 'لسه' : '${p.name} · \u200E${p.phone ?? ''}';
+    Widget person(String role, Party? p) => Row(
+      spacing: 12,
+      children: [
+        if (p == null)
+          const IconBadge(Icons.person_outline_rounded, round: true)
+        else
+          Avatar(p.name, size: 40),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(role, style: style.bodySmall?.muted),
+              Text(
+                p == null ? 'لسه' : '${p.name} · \u200E${p.phone ?? ''}',
+                style: style.bodyLarge?.copyWith(fontWeight: FontWeight.w600),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    final disputed = s.status == ShipmentStatus.disputed;
     return PageBody(
       onRefresh: widget.refresh,
       children: [
-        Align(alignment: AlignmentDirectional.centerStart, child: ToneChip(s.status.label, s.status.tone)),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: StatusHeader(
+              icon: disputed ? Icons.gavel_rounded : Icons.inventory_2_outlined,
+              tone: s.status.tone,
+              label: s.status.label,
+              title: s.description,
+              text: '${s.pickup.address} ← ${s.dropoff.address}',
+            ),
+          ),
+        ),
         for (final r in s.reports) ...[
-          NoteBox(r.reason, title: 'بلاغ من ${_who(s, r.openedBy)} · ${timeLabel(r.at)}', tone: Tone.bad),
+          NoteBox(
+            r.reason,
+            title: 'بلاغ من ${_who(s, r.openedBy)} · ${timeLabel(r.at)}',
+            tone: Tone.bad,
+            icon: Icons.report_gmailerrorred_rounded,
+          ),
           if (r.photos.isEmpty)
-            const Text('من غير صور.')
+            Text('من غير صور.', style: style.bodyMedium?.muted)
           else
             Wrap(
-              spacing: 8,
-              runSpacing: 8,
+              spacing: 10,
+              runSpacing: 10,
               children: [for (final id in r.photos) ServerImage(id, size: 140, label: 'صورة البلاغ')],
             ),
         ],
-        if (s.status == ShipmentStatus.disputed && deal != null) ...[
-          Text('القرار', style: Theme.of(context).textTheme.titleMedium?.bold),
-          choice(
-            'اعتبرها اتسلمت',
-            'البايع ياخد ${deal.sellerGets.label} والناقل ${deal.carrierGets.label}',
-            'deliver',
-          ),
-          choice(
-            'ترجع، والغلط على المشتري',
-            'بعد الإرجاع المشتري يرجعله ${Money(deal.buyerTotal.piastres - deal.fee.piastres).label}',
-            'return_buyer_fault',
-          ),
-          choice(
-            'ترجع، والغلط على البايع',
-            'المشتري يرجعله ${deal.cardTotal.label} كامل، والبايع عليه ${deal.fee.label}',
-            'return_seller_fault',
-          ),
-          choice(
-            'رجّع الفلوس للمشتري وبس',
-            'للبضاعة الضايعة: يرجعله ${deal.cardTotal.label}، والناقل والبايع مش هياخدوا حاجة',
-            'refund',
-          ),
-        ],
+        if (disputed && deal != null)
+          ListGroup(title: 'القرار', [
+            choice(
+              'اعتبرها اتسلمت',
+              'البايع ياخد ${deal.sellerGets.label} والناقل ${deal.carrierGets.label}',
+              'deliver',
+              Icons.task_alt_rounded,
+              Tone.good,
+            ),
+            choice(
+              'ترجع، والغلط على المشتري',
+              'بعد الإرجاع المشتري يرجعله ${Money(deal.buyerTotal.piastres - deal.fee.piastres).label}',
+              'return_buyer_fault',
+              Icons.undo_rounded,
+              Tone.held,
+            ),
+            choice(
+              'ترجع، والغلط على البايع',
+              'المشتري يرجعله ${deal.cardTotal.label} كامل، والبايع عليه ${deal.fee.label}',
+              'return_seller_fault',
+              Icons.assignment_return_outlined,
+              Tone.held,
+            ),
+            choice(
+              'رجّع الفلوس للمشتري وبس',
+              'للبضاعة الضايعة: يرجعله ${deal.cardTotal.label}، والناقل والبايع مش هياخدوا حاجة',
+              'refund',
+              Icons.currency_exchange_rounded,
+              Tone.bad,
+            ),
+          ]),
+        if (s.reports.isNotEmpty || disputed) _Talk(s.id),
         SectionCard(
           title: 'الأطراف',
-          children: [
-            InfoRow('المشتري', person(s.buyer)),
-            InfoRow('البايع', person(s.seller)),
-            InfoRow('الناقل', person(s.carrier)),
-          ],
+          icon: Icons.groups_outlined,
+          children: [person('المشتري', s.buyer), person('البايع', s.seller), person('الناقل', s.carrier)],
         ),
         SectionCard(
           title: 'الشحنة',
+          icon: Icons.inventory_2_outlined,
           children: [
             InfoRow('الوصف', s.description),
             InfoRow('من', s.pickup.address),
             InfoRow('إلى', s.dropoff.address),
             Wrap(
-              spacing: 8,
-              runSpacing: 8,
+              spacing: 10,
+              runSpacing: 10,
               children: [
                 for (final id in s.photos) ServerImage(id, size: 140),
                 if (s.pickupPhoto case final id?) ServerImage(id, size: 140, label: 'صورة وقت الاستلام'),
               ],
             ),
-            if (s.pickupPhoto != null) const Text('آخر صورة هي اللي الناقل صوّرها وقت الاستلام.'),
+            if (s.pickupPhoto != null)
+              Text('آخر صورة هي اللي الناقل صوّرها وقت الاستلام.', style: style.bodySmall?.muted),
           ],
         ),
         SectionCard(
           title: 'الفلوس',
+          icon: Icons.payments_outlined,
           children: [
             InfoRow('تمن البضاعة', s.goodsPrice.label),
             InfoRow('النقل على', s.feePayer.label),
             if (deal != null) ...[
               InfoRow('أجرة النقل', deal.fee.label),
               if (deal.serviceFee.piastres > 0) InfoRow('رسوم الخدمة', deal.serviceFee.label),
+              const Divider(height: 1),
               InfoRow('المشتري', deal.cardTotal.label, strong: true),
               if (deal.paidFromWallet) const InfoRow('الدفع', 'من رصيد المحفظة'),
             ],
@@ -555,12 +634,95 @@ class _ReviewState extends State<_Review> with ActionRunner {
         ),
         SectionCard(
           title: 'اللي حصل',
+          icon: Icons.history_rounded,
           children: [
-            for (final e in s.events)
-              InfoRow(timeLabel(e.at), '${e.to.label}${e.note == null ? '' : ': ${e.note}'}'),
+            for (final (i, e) in s.events.indexed)
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 12,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 5),
+                    child: Icon(
+                      Icons.circle,
+                      size: 10,
+                      color: i == s.events.length - 1 ? Brand.navy : Brand.line,
+                    ),
+                  ),
+                  Expanded(
+                    child: Text(
+                      '${e.to.label}${e.note == null ? '' : ': ${e.note}'}',
+                      style: style.bodyMedium,
+                    ),
+                  ),
+                  Text(timeLabel(e.at), style: style.bodySmall?.muted),
+                ],
+              ),
           ],
         ),
       ],
+    );
+  }
+}
+
+/// What the people on the shipment wrote to each other, for judging a report. Read only.
+class _Talk extends StatelessWidget {
+  const _Talk(this.id);
+
+  final int id;
+
+  @override
+  Widget build(BuildContext context) {
+    final api = context.api;
+    final style = Theme.of(context).textTheme;
+    return Live<List<Message>>(
+      load: () async => (await api.messages(id)).messages,
+      every: const Duration(seconds: 20),
+      builder: (context, messages, _) => SectionCard(
+        title: 'الرسايل بين الأطراف',
+        icon: Icons.chat_bubble_outline_rounded,
+        children: [
+          if (messages.isEmpty)
+            Text('محدش كتب حاجة.', style: style.bodyMedium?.muted)
+          else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 320),
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final m in messages)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        spacing: 10,
+                        children: [
+                          Avatar(m.name, size: 32),
+                          Expanded(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: Brand.ground,
+                                borderRadius: BorderRadius.circular(Brand.radiusSmall),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                spacing: 2,
+                                children: [
+                                  Text('${m.name} · ${timeLabel(m.at)}', style: style.bodySmall?.muted.bold),
+                                  Text(m.text, style: style.bodyMedium),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -581,20 +743,34 @@ class AccountsPage extends StatelessWidget {
         return PageBody(
           onRefresh: refresh,
           children: [
-            SectionCard(
-              title: 'المفروض يبقى عند شركة الدفع',
+            Text('المفروض يبقى عند شركة الدفع', style: Theme.of(context).textTheme.titleMedium?.bold),
+            _Columns(
+              min: 200,
               children: [
-                InfoRow('الإجمالي', money('atProvider'), strong: true),
-                const Divider(height: 1),
-                InfoRow('محجوز لشحنات شغالة', money('held')),
-                InfoRow('أرصدة المستخدمين', money('owedToUsers')),
-                InfoRow('دخل التطبيق (عمولات ورسوم خدمة)', money('revenue'), strong: true),
+                _Stat('الإجمالي', money('atProvider'), Icons.account_balance_rounded, Tone.calm, dark: true),
+                _Stat('محجوز لشحنات شغالة', money('held'), Icons.lock_clock_outlined, Tone.held),
+                _Stat(
+                  'أرصدة المستخدمين',
+                  money('owedToUsers'),
+                  Icons.account_balance_wallet_outlined,
+                  Tone.calm,
+                ),
+                _Stat(
+                  'دخل التطبيق (عمولات ورسوم خدمة)',
+                  money('revenue'),
+                  Icons.trending_up_rounded,
+                  Tone.good,
+                ),
               ],
             ),
-            const Text('دخل التطبيق قبل رسوم شركة الدفع. قارن الإجمالي بكشفها.'),
+            Text(
+              'دخل التطبيق قبل رسوم شركة الدفع. قارن الإجمالي بكشفها.',
+              style: Theme.of(context).textTheme.bodySmall?.muted,
+            ),
             _checkCard(a['lastCheck'] as Json?),
             SectionCard(
               title: 'رصيد حساب السحب',
+              icon: Icons.outbox_outlined,
               children: [
                 if (a['payoutBudget'] case final int budget)
                   InfoRow('المتاح للتحويل', Money(budget).label, strong: true),
@@ -607,6 +783,7 @@ class AccountsPage extends StatelessWidget {
             ),
             SectionCard(
               title: 'تحويلات لسه ماخلصتش',
+              icon: Icons.sync_problem_outlined,
               children: [
                 if (stuck.isEmpty) const Text('كله اتحول.'),
                 for (final t in stuck)
@@ -629,6 +806,7 @@ class AccountsPage extends StatelessWidget {
             ),
             SectionCard(
               title: 'مستخدمين عليهم فلوس',
+              icon: Icons.money_off_rounded,
               children: [
                 if (debts.isEmpty) const Text('مفيش.'),
                 for (final d in debts) InfoRow('مستخدم ${d['userId']}', Money(d['balance'] as int).label),
@@ -641,10 +819,95 @@ class AccountsPage extends StatelessWidget {
   }
 }
 
+/// Lays out [children] side by side, as many as fit at [min] wide each.
+class _Columns extends StatelessWidget {
+  const _Columns({required this.children, this.min = 280});
+
+  final List<Widget> children;
+  final double min;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      const gap = 12.0;
+      final count = ((box.maxWidth + gap) / (min + gap)).floor().clamp(1, children.length);
+      final width = (box.maxWidth - gap * (count - 1)) / count;
+      return Wrap(
+        spacing: gap,
+        runSpacing: gap,
+        children: [for (final c in children) SizedBox(width: width, child: c)],
+      );
+    },
+  );
+}
+
+/// One number worth seeing at a glance.
+class _Stat extends StatelessWidget {
+  const _Stat(this.label, this.value, this.icon, this.tone, {this.dark = false});
+
+  final String label;
+  final String value;
+  final IconData icon;
+  final Tone tone;
+
+  /// The main number: navy, so it stands out from the rest.
+  final bool dark;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Theme.of(context).textTheme;
+    final ink = dark ? Colors.white : Brand.navy;
+    return MergeSemantics(
+      child: Container(
+        height: 132,
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: dark ? null : Colors.white,
+          gradient: dark
+              ? const LinearGradient(
+                  begin: Alignment.topRight,
+                  end: Alignment.bottomLeft,
+                  colors: [Brand.navy, Brand.navyDeep],
+                )
+              : null,
+          borderRadius: BorderRadius.circular(Brand.radius),
+          border: dark ? null : Border.all(color: Brand.line),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            if (dark)
+              const Icon(Icons.account_balance_rounded, color: Colors.white70)
+            else
+              IconBadge(icon, tone: tone, size: 34),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  value,
+                  style: style.titleLarge?.copyWith(color: ink, fontWeight: FontWeight.w800),
+                ),
+                Text(
+                  label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: style.bodySmall?.copyWith(color: dark ? Colors.white70 : Brand.muted),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 Widget _checkCard(Json? check) {
   final problems = (check?['problems'] as List? ?? const []).cast<String>();
   return SectionCard(
     title: 'المطابقة اليومية مع شركة الدفع',
+    icon: Icons.fact_check_outlined,
     children: [
       if (check == null)
         const Text('لسه مفيش. بتتعمل لوحدها كل يوم لما الدفع الحقيقي يشتغل.')
@@ -680,6 +943,21 @@ class _RetryRefundState extends State<_RetryRefund> with ActionRunner {
 }
 
 enum _Unit { percent, pounds, minutes, hours, count, onOff }
+
+/// The settings page in parts, each with the names it holds. The suggested prices get their own table.
+const _groups = [
+  (
+    'الفلوس',
+    Icons.payments_outlined,
+    ['commission_bps', 'cancel_fee_bps', 'service_fee_bps', 'service_fee_fixed'],
+  ),
+  ('المواعيد', Icons.schedule_rounded, ['pay_minutes', 'open_hours', 'delivery_hours']),
+  (
+    'حدود الناقلين',
+    Icons.verified_user_outlined,
+    ['new_carrier_goods_cap', 'trusted_carrier_goods_cap', 'trusted_after_trips'],
+  ),
+];
 
 final _settings = <String, (String, _Unit)>{
   'commission_bps': ('عمولة التطبيق من أجرة النقل', _Unit.percent),
@@ -784,33 +1062,84 @@ class _SettingsPageState extends State<SettingsPage> with ActionRunner {
             : TextButton(onPressed: _load, child: const Text('حمّل الإعدادات')),
       );
     }
+    final style = Theme.of(context).textTheme;
+    Widget field(String key, {String? label}) {
+      final (name, unit) = _settings[key]!;
+      // Its own node, so the words around it don't join its label.
+      return Semantics(
+        container: true,
+        child: TextField(
+          controller: _fields[key],
+          keyboardType: TextInputType.number,
+          decoration: InputDecoration(
+            labelText: label ?? name,
+            suffixText: switch (unit) {
+              _Unit.percent => '%',
+              _Unit.pounds => 'جنيه',
+              _Unit.minutes => 'دقيقة',
+              _Unit.hours => 'ساعة',
+              _Unit.count => 'رحلة',
+              _Unit.onOff => null,
+            },
+          ),
+        ),
+      );
+    }
+
     return PageBody(
       actions: [FilledButton(onPressed: busy ? null : _save, child: const Text('احفظ'))],
       children: [
-        for (final MapEntry(:key, :value) in _settings.entries)
-          if (value.$2 == _Unit.onOff)
-            SwitchListTile(
-              title: Text(value.$1),
-              subtitle: const Text('وقفه في الطوارئ. الفلوس الراجعة للمشتري مابتتوقفش.'),
-              value: _fields[key]!.text == '1',
-              onChanged: (on) => setState(() => _fields[key]!.text = on ? '1' : '0'),
-            )
-          else
-            TextField(
-              controller: _fields[key],
-              keyboardType: TextInputType.number,
-              decoration: InputDecoration(
-                labelText: value.$1,
-                suffixText: switch (value.$2) {
-                  _Unit.percent => '%',
-                  _Unit.pounds => 'جنيه',
-                  _Unit.minutes => 'دقيقة',
-                  _Unit.hours => 'ساعة',
-                  _Unit.count => 'رحلة',
-                  _Unit.onOff => null,
-                },
+        SectionCard(
+          title: 'الطوارئ',
+          icon: Icons.emergency_outlined,
+          children: [
+            for (final key in const ['payments_on', 'withdrawals_on'])
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(_settings[key]!.$1, style: style.bodyLarge?.bold),
+                subtitle: const Text('وقفه في الطوارئ. الفلوس الراجعة للمشتري مابتتوقفش.'),
+                value: _fields[key]!.text == '1',
+                onChanged: (on) => setState(() => _fields[key]!.text = on ? '1' : '0'),
               ),
+          ],
+        ),
+        for (final (title, icon, keys) in _groups)
+          SectionCard(
+            title: title,
+            icon: icon,
+            children: [
+              _Columns(children: [for (final key in keys) field(key)]),
+            ],
+          ),
+        SectionCard(
+          title: 'السعر المقترح للنقل',
+          icon: Icons.local_offer_outlined,
+          children: [
+            Text(
+              'سعر البداية، وبعدين مبلغ لكل كيلو على الطريق. التطبيق بيقترحه على صاحب الشحنة والناقل.',
+              style: style.bodySmall?.muted,
             ),
+            for (final v in VehicleKind.values)
+              Row(
+                spacing: 12,
+                children: [
+                  SizedBox(width: 110, child: Text(v.label, style: style.bodyLarge?.bold)),
+                  Expanded(
+                    child: Semantics(
+                      label: _settings['price_start_${v.name}']!.$1,
+                      child: field('price_start_${v.name}', label: 'سعر البداية'),
+                    ),
+                  ),
+                  Expanded(
+                    child: Semantics(
+                      label: _settings['price_km_${v.name}']!.$1,
+                      child: field('price_km_${v.name}', label: 'لكل كيلو'),
+                    ),
+                  ),
+                ],
+              ),
+          ],
+        ),
       ],
     );
   }
