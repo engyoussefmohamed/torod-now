@@ -983,4 +983,39 @@ public sealed class ServerTests(World w) : IClassFixture<World>, IAsyncLifetime
             await w.Ok(admin, "PATCH", "/admin/settings", new Dictionary<string, long> { ["price_start_car"] = 5_000, ["price_km_car"] = 700 });
         }
     }
+
+    [Fact]
+    public async Task People_on_a_shipment_chat_until_it_ends_and_are_told_once()
+    {
+        var d = await w.DealAt("arrived");
+        var path = $"/shipments/{d.Id}/messages";
+        long Unread(System.Text.Json.Nodes.JsonNode view) => (long)view["unreadMessages"]!;
+        Task<long> Notices(Person p) => w.Value<long>(
+            "SELECT COUNT(*) FROM notifications WHERE user_id = @Id AND shipment_id = @s AND text LIKE 'رسالة جديدة%'",
+            new { p.Id, s = d.Id });
+
+        await w.Ok(d.Seller, "POST", path, new { text = "Hello" });
+        await w.Ok(d.Seller, "POST", path, new { text = "Are you there?" });
+        Assert.Equal(2, Unread(await w.Ok(d.Buyer, "GET", $"/shipments/{d.Id}")));
+        Assert.Equal(1, await Notices(d.Buyer));
+        Assert.Equal(1, await Notices(d.Carrier));
+
+        var seen = await w.Ok(d.Buyer, "GET", path);
+        Assert.True((bool)seen["open"]!);
+        Assert.Equal(["Hello", "Are you there?"], seen["messages"]!.AsArray().Select(m => (string)m!["text"]!));
+        Assert.False((bool)seen["messages"]![0]!["mine"]!);
+        Assert.Equal(0, Unread(await w.Ok(d.Buyer, "GET", $"/shipments/{d.Id}")));
+
+        // Read, so the next message is a new conversation for the buyer.
+        await w.Ok(d.Carrier, "POST", path, new { text = "Outside" });
+        Assert.Equal(2, await Notices(d.Buyer));
+        Assert.True((bool)(await w.Ok(d.Carrier, "GET", path))["messages"]![2]!["mine"]!);
+
+        await w.Fails("not_found", await w.Person(), "GET", path);
+        await w.Fails("bad_input", d.Buyer, "POST", path, new { text = "" });
+
+        await w.Deliver(d);
+        Assert.False((bool)(await w.Ok(d.Buyer, "GET", path))["open"]!);
+        await w.Fails("wrong_status", d.Buyer, "POST", path, new { text = "Thanks" });
+    }
 }

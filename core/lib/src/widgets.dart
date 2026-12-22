@@ -751,6 +751,7 @@ class EmptyState extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 16),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         spacing: 8,
         children: [
           IconBadge(icon, size: 76, round: true),

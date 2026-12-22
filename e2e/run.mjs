@@ -126,6 +126,20 @@ class Person {
     await pause(200);
   }
 
+  /** Taps [button] until [field] shows: says so when one tap was not enough. */
+  async open(button, field) {
+    for (let turn = 1; ; turn++) {
+      // From the top, so the button isn't half under the app bar.
+      const { width, height } = this.page.viewport();
+      await this.page.mouse.move(width / 2, height * 0.75);
+      await this.page.mouse.wheel({ deltaY: -5000 });
+      await pause(400);
+      await this.tap(button);
+      try { return await this.see(field, 'field', 5000); } catch (e) { if (turn === 3) throw e; }
+      console.log(`  ${this.name}: tapped "${button}" again`);
+    }
+  }
+
   async type(label, text) {
     const { x, y } = await this.steady(label, 'field');
     this.last = `type ${label}`;
@@ -315,6 +329,20 @@ try {
       await buyer.tap('ادفع');
     }
     await buyer.see('الفلوس محجوزة في أمان');
+    if (!fromWallet) { // they talk before the carrier sets off
+      await buyer.open('الرسايل', 'اكتب رسالة');
+      await buyer.type('اكتب رسالة', 'I am at home');
+      await buyer.tap('ابعت');
+      await buyer.see('I am at home');
+      await carrier.open('الرسايل، 1 جديدة', 'اكتب رسالة');
+      await carrier.see('I am at home');
+      await carrier.type('اكتب رسالة', 'Coming in 10');
+      await carrier.tap('ابعت');
+      await buyer.see('Coming in 10'); // reaches the open page by itself
+      await buyer.shot('13-chat');
+      await back(buyer);
+      await back(carrier);
+    }
     if (!fromWallet) { // the promised hour passes and the carrier hasn't moved
       await sql.query('UPDATE torod_e2e.shipments SET carrier_due_at = carrier_due_at - INTERVAL 2 HOUR');
       await buyer.see('الناقل اتأخر');

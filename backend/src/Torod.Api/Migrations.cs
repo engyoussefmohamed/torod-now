@@ -63,6 +63,28 @@ public static class Migrations
           ADD FOREIGN KEY (payer_id) REFERENCES users(id)
         """,
         "ALTER TABLE shipments ADD carrier_due_at DATETIME(3) NULL COMMENT 'when the carrier promised to be at the pickup'",
+        """
+        CREATE TABLE messages (
+          id BIGINT AUTO_INCREMENT PRIMARY KEY,
+          shipment_id BIGINT NOT NULL,
+          sender_id BIGINT NOT NULL,
+          text VARCHAR(1000) NOT NULL,
+          created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+          KEY (shipment_id, id), KEY (sender_id, created_at),
+          FOREIGN KEY (shipment_id) REFERENCES shipments(id),
+          FOREIGN KEY (sender_id) REFERENCES users(id)
+        )
+        """,
+        """
+        CREATE TABLE message_reads (
+          shipment_id BIGINT NOT NULL,
+          user_id BIGINT NOT NULL,
+          last_id BIGINT NOT NULL,
+          PRIMARY KEY (shipment_id, user_id),
+          FOREIGN KEY (shipment_id) REFERENCES shipments(id),
+          FOREIGN KEY (user_id) REFERENCES users(id)
+        )
+        """,
     ];
 
     public static async Task Run(Sql sql)

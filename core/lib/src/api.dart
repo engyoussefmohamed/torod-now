@@ -152,6 +152,16 @@ class Api {
   Future<void> rate(int id, {required int to, required int stars}) =>
       send('POST', '/shipments/$id/ratings', {'to': to, 'stars': stars});
 
+  // Messages
+  ({bool open, List<Message> messages}) _chat(Json j) =>
+      (open: j['open'] as bool, messages: [for (final m in j['messages'] as List) Message.from(m as Json)]);
+
+  /// Reading them marks them read.
+  Future<({bool open, List<Message> messages})> messages(int id) async =>
+      _chat(await send('GET', '/shipments/$id/messages') as Json);
+  Future<({bool open, List<Message> messages})> sendMessage(int id, String text) async =>
+      _chat(await send('POST', '/shipments/$id/messages', {'text': text}) as Json);
+
   // Carrying
   Future<CarrierAccount> carrier() async => CarrierAccount.from(await send('GET', '/carrier') as Json);
   Future<void> applyAsCarrier({required String idFront, required String idBack, required String selfie}) =>

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:torod_core/torod_core.dart';
 
 import 'carrier.dart';
+import 'chat.dart';
 import 'device.dart' as device;
 import 'home.dart';
 import 'icons.dart';
@@ -502,6 +503,8 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
         : const <(String, Party)>[];
     final searching = s.status == ShipmentStatus.open && (s.iAmBuyer || s.iAmSeller) && widget.offers.isEmpty;
     final tone = s.carrierIsLate && s.status == ShipmentStatus.funded ? Tone.bad : s.status.tone;
+    final others = {for (final p in people) p.$2.id}..remove(myId);
+    final canChat = others.isNotEmpty && (s.chatOpen || s.unreadMessages > 0 || s.carrier != null);
 
     // What happens now, on a white panel laid over the map.
     final panel = Container(
@@ -524,6 +527,25 @@ class _ShipmentViewState extends State<_ShipmentView> with ActionRunner {
             icon: s.status.icon,
           ),
           if (ProgressSteps.stage(s.status) != null) ProgressSteps(s.status),
+          if (canChat)
+            FilledButton.tonalIcon(
+              style: FilledButton.styleFrom(
+                backgroundColor: Brand.calm.$2,
+                foregroundColor: Brand.navy,
+                minimumSize: const Size.fromHeight(50),
+              ),
+              onPressed: () async {
+                await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ChatPage(s.id)));
+                await widget.refresh();
+              },
+              icon: Badge(
+                isLabelVisible: s.unreadMessages > 0,
+                label: Text('${s.unreadMessages}'),
+                backgroundColor: Brand.red,
+                child: const Icon(Icons.chat_bubble_outline_rounded),
+              ),
+              label: Text(s.unreadMessages > 0 ? 'الرسايل، ${s.unreadMessages} جديدة' : 'الرسايل'),
+            ),
           if (searching) const _Searching(),
           if (_code case final code?) _CodeCard(code),
           if (s.iAmCarrier && s.status.isTracked) const SharingNote(),

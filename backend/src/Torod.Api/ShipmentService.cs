@@ -592,6 +592,8 @@ public sealed class ShipmentService(Db db, AppConfig config, ILogger<ShipmentSer
             : null;
 
         view["needsMyApproval"] = asked;
+        view["unreadMessages"] = roles.Count > 0 ? await Chat.Unread(sql, id, me.Id) : 0;
+        view["chatOpen"] = roles.Count > 0 && Chat.Open(s.Status);
         view["ratedByMe"] = await sql.All<long>(
             "SELECT to_id FROM ratings WHERE shipment_id = @id AND from_id = @me", new { id, me = me.Id });
         view["buyer"] = Party(s.BuyerId);

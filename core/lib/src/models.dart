@@ -318,6 +318,8 @@ class Shipment extends ShipmentSummary {
   Shipment.from(super.j)
     : photos = (j['photos'] as List).cast<String>(),
       needsMyApproval = j['needsMyApproval'] as bool? ?? false,
+      unreadMessages = j['unreadMessages'] as int? ?? 0,
+      chatOpen = j['chatOpen'] as bool? ?? false,
       ratedByMe = {...(j['ratedByMe'] as List? ?? const []).cast<int>()},
       buyer = _party(j['buyer']),
       seller = _party(j['seller']),
@@ -343,6 +345,12 @@ class Shipment extends ShipmentSummary {
 
   final List<String> photos;
   final bool needsMyApproval;
+
+  /// Messages from the others I haven't opened yet.
+  final int unreadMessages;
+
+  /// I can write to the others on it now.
+  final bool chatOpen;
 
   /// People on this shipment I already rated.
   final Set<int> ratedByMe;
@@ -526,5 +534,24 @@ class Notice {
   final int id;
   final int? shipmentId;
   final String text;
+  final DateTime at;
+}
+
+/// One message between the people on a shipment.
+@immutable
+class Message {
+  Message.from(Json j)
+    : id = j['id'] as int,
+      from = j['from'] as int,
+      name = (j['name'] as String).isEmpty ? 'مستخدم' : j['name'] as String,
+      text = j['text'] as String,
+      mine = j['mine'] as bool,
+      at = _time(j['at'])!;
+
+  final int id;
+  final int from;
+  final String name;
+  final String text;
+  final bool mine;
   final DateTime at;
 }
