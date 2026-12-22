@@ -9,6 +9,7 @@ import 'home.dart';
 import 'icons.dart';
 import 'map.dart';
 import 'pay.dart';
+import 'quote.dart';
 import 'tracking.dart';
 
 /// One shipment, for whoever is looking: it always says what happens next and
@@ -985,6 +986,13 @@ class _RaiseSheetState extends State<_RaiseSheet> with ActionRunner {
           least: _now + 500,
           error: _problem,
           onChanged: () => setState(() {}),
+        ),
+        QuoteNote(
+          from: widget.shipment.pickup,
+          to: widget.shipment.dropoff,
+          vehicle: widget.shipment.vehicle,
+          price: _price,
+          onUse: (fee) => setState(() => _price.text = fee.typed),
         ),
         Row(
           spacing: 8,

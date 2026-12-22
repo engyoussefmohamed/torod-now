@@ -69,7 +69,8 @@ class _GateState extends State<_Gate> {
           title: session.blocked
               ? 'الحساب موقوف'
               : me == null
-              ? 'مش قادرين نوصل للسيرفر' : 'الحساب ده مش من فريق الإدارة',
+              ? 'مش قادرين نوصل للسيرفر'
+              : 'الحساب ده مش من فريق الإدارة',
           text: session.blocked ? 'كلم أدمن يرجّعه.' : session.problem ?? 'ادخل برقم حد من الفريق.',
           action: TextButton(
             onPressed: me == null ? session.restore : session.logOut,

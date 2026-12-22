@@ -72,6 +72,7 @@ Auth.Map(app);
 Files.Map(app);
 Carriers.Map(app);
 ShipmentEndpoints.Map(app);
+Pricing.Map(app);
 PaymentEndpoints.Map(app, config);
 Admin.Map(app);
 

@@ -5,6 +5,7 @@ import 'package:torod_core/torod_core.dart';
 import 'device.dart';
 import 'icons.dart';
 import 'map.dart';
+import 'quote.dart';
 
 enum ShipmentKind {
   send('أرسل طرد'),
@@ -422,11 +423,30 @@ class _NewShipmentPageState extends State<NewShipmentPage> with ActionRunner {
     ),
   );
 
-  Widget _feeField({String? helper}) => PriceStepper(
-    controller: _fee,
-    label: 'سعر النقل المقترح',
-    helper: helper,
-    onChanged: () => setState(() {}),
+  void _setFee(Money fee) => setState(() => _fee.text = fee.typed);
+
+  Widget _feeField({String? helper}) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    spacing: 12,
+    children: [
+      PriceStepper(
+        controller: _fee,
+        label: 'سعر النقل المقترح',
+        helper: helper,
+        onChanged: () => setState(() {}),
+      ),
+      QuoteNote(
+        from: _pickup!,
+        to: _dropoff!,
+        vehicle: _vehicle,
+        price: _fee,
+        onUse: _setFee,
+        // Starts from the usual price when nothing was typed yet.
+        onLoaded: (suggested) {
+          if (_fee.text.trim().isEmpty) _setFee(suggested);
+        },
+      ),
+    ],
   );
 
   List<Widget> _money() {

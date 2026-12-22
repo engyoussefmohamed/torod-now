@@ -117,6 +117,15 @@ class Api {
 
   ({String url, Money amount}) _page(Json j) => (url: j['url'] as String, amount: Money(j['amount'] as int));
 
+  /// What moving from [from] to [to] usually costs, and the road distance.
+  Future<({double km, Money suggested})> quote(Place from, Place to, VehicleKind vehicle) async {
+    final j = await send(
+      'GET',
+      '/quote?fromLat=${from.lat}&fromLng=${from.lng}&toLat=${to.lat}&toLng=${to.lng}&vehicle=${vehicle.name}',
+    ) as Json;
+    return (km: (j['km'] as num).toDouble(), suggested: Money(j['suggested'] as int));
+  }
+
   /// Offers carriers more, while the shipment is open.
   Future<void> raise(int id, Money askedFee) =>
       send('POST', '/shipments/$id/raise', {'askedFee': askedFee.piastres});

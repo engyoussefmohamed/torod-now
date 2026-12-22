@@ -547,33 +547,39 @@ class _PriceStepperState extends State<PriceStepper> {
       onPressed: () => _by(sign),
       icon: Icon(icon),
     );
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: 10,
-      children: [
-        Padding(padding: const EdgeInsets.only(top: 6), child: button(Icons.remove, 'أقل $pounds جنيه', -1)),
-        Expanded(
-          child: TextField(
-            controller: widget.controller,
-            textAlign: TextAlign.center,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            inputFormatters: [LengthLimitingTextInputFormatter(12)],
-            onChanged: (_) => widget.onChanged?.call(),
-            style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700, color: Brand.navy),
-            decoration: InputDecoration(
-              labelText: widget.label,
-              suffixText: 'جنيه',
-              suffixStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Brand.muted),
-              helperText: widget.helper,
-              helperMaxLines: 2,
-              errorText: widget.error,
-              errorMaxLines: 3,
-              floatingLabelAlignment: FloatingLabelAlignment.center,
+    return Semantics(
+      container: true,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 10,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: button(Icons.remove, 'أقل $pounds جنيه', -1),
+          ),
+          Expanded(
+            child: TextField(
+              controller: widget.controller,
+              textAlign: TextAlign.center,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              inputFormatters: [LengthLimitingTextInputFormatter(12)],
+              onChanged: (_) => widget.onChanged?.call(),
+              style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700, color: Brand.navy),
+              decoration: InputDecoration(
+                labelText: widget.label,
+                suffixText: 'جنيه',
+                suffixStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Brand.muted),
+                helperText: widget.helper,
+                helperMaxLines: 2,
+                errorText: widget.error,
+                errorMaxLines: 3,
+                floatingLabelAlignment: FloatingLabelAlignment.center,
+              ),
             ),
           ),
-        ),
-        Padding(padding: const EdgeInsets.only(top: 6), child: button(Icons.add, 'زود $pounds جنيه', 1)),
-      ],
+          Padding(padding: const EdgeInsets.only(top: 6), child: button(Icons.add, 'زود $pounds جنيه', 1)),
+        ],
+      ),
     );
   }
 }

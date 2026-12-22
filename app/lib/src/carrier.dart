@@ -7,6 +7,7 @@ import 'device.dart';
 import 'home.dart';
 import 'icons.dart';
 import 'map.dart';
+import 'quote.dart';
 
 String etaLabel(int minutes) => minutes < 60
     ? '$minutes دقيقة'
@@ -512,6 +513,14 @@ class _OfferSheetState extends State<_OfferSheet> with ActionRunner {
           label: 'سعرك',
           error: _problem,
           helper: 'عمولة التطبيق بتتخصم من السعر ده.',
+        ),
+        QuoteNote(
+          from: widget.shipment.pickup,
+          to: widget.shipment.dropoff,
+          vehicle: widget.shipment.vehicle,
+          price: _price,
+          carrier: true,
+          onUse: (fee) => setState(() => _price.text = fee.typed),
         ),
         Text('هتوصل للاستلام خلال', style: text.titleMedium?.bold),
         Wrap(

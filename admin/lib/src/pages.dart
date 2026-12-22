@@ -681,7 +681,7 @@ class _RetryRefundState extends State<_RetryRefund> with ActionRunner {
 
 enum _Unit { percent, pounds, minutes, hours, count, onOff }
 
-const _settings = <String, (String, _Unit)>{
+final _settings = <String, (String, _Unit)>{
   'commission_bps': ('عمولة التطبيق من أجرة النقل', _Unit.percent),
   'cancel_fee_bps': ('رسوم الإلغاء بعد تحرك الناقل', _Unit.percent),
   'pay_minutes': ('مهلة الدفع بعد اختيار العرض', _Unit.minutes),
@@ -694,6 +694,11 @@ const _settings = <String, (String, _Unit)>{
   'service_fee_fixed': ('رسوم الخدمة على المشتري: مبلغ ثابت', _Unit.pounds),
   'payments_on': ('استقبال الدفع', _Unit.onOff),
   'withdrawals_on': ('سحب الأرصدة', _Unit.onOff),
+  // The suggested transport price: a start price, then so much per road kilometre.
+  for (final v in VehicleKind.values) ...{
+    'price_start_${v.name}': ('السعر المقترح، ${v.label}: سعر البداية', _Unit.pounds),
+    'price_km_${v.name}': ('السعر المقترح، ${v.label}: لكل كيلو', _Unit.pounds),
+  },
 };
 
 class SettingsPage extends StatefulWidget {

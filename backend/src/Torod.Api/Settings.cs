@@ -4,8 +4,11 @@ namespace Torod.Api;
 public sealed class Settings
 {
     /// <summary>Starting value and allowed range of each one.</summary>
-    public static readonly IReadOnlyDictionary<string, (long Start, long Min, long Max)> Rules =
-        new Dictionary<string, (long, long, long)>
+    public static readonly IReadOnlyDictionary<string, (long Start, long Min, long Max)> Rules = MakeRules();
+
+    private static Dictionary<string, (long, long, long)> MakeRules()
+    {
+        var rules = new Dictionary<string, (long, long, long)>
         {
             ["commission_bps"] = (1000, 0, 5000),
             ["cancel_fee_bps"] = (2500, 0, 5000),
@@ -22,6 +25,14 @@ public sealed class Settings
             ["payments_on"] = (1, 0, 1),
             ["withdrawals_on"] = (1, 0, 1),
         };
+        // The suggested price of each kind of vehicle, see Pricing.
+        foreach (var (kind, (start, perKm)) in Pricing.Defaults)
+        {
+            rules[$"price_start_{kind}"] = (start, 0, 10_000_000);
+            rules[$"price_km_{kind}"] = (perKm, 0, 1_000_000);
+        }
+        return rules;
+    }
 
     public Dictionary<string, long> Values { get; } = Rules.ToDictionary(r => r.Key, r => r.Value.Start);
 

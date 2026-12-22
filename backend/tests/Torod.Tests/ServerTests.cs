@@ -953,4 +953,34 @@ public sealed class ServerTests(World w) : IClassFixture<World>, IAsyncLifetime
             Assert.Equal("text/html", response.Content.Headers.ContentType!.MediaType);
         }
     }
+
+    [Fact]
+    public async Task The_suggested_price_grows_with_the_road_and_follows_the_admin()
+    {
+        var p = await w.Person();
+        string Quote(double toLat, string vehicle = "car") =>
+            $"/quote?fromLat=30.0444&fromLng=31.2357&toLat={toLat}&toLng=31.2357&vehicle={vehicle}";
+
+        // No distance: only the start price.
+        Assert.Equal(5_000, (long)(await w.Ok(p, "GET", Quote(30.0444)))["suggested"]!);
+        var near = await w.Ok(p, "GET", Quote(30.08));
+        var far = await w.Ok(p, "GET", Quote(30.30));
+        Assert.True((long)far["suggested"]! > (long)near["suggested"]!);
+        Assert.Equal(0, (long)far["suggested"]! % Pricing.Step);
+        Assert.True((long)(await w.Ok(p, "GET", Quote(30.30, "truck")))["suggested"]! > (long)far["suggested"]!);
+        await w.Fails("bad_input", p, "GET", Quote(30.30, "rocket"));
+
+        var admin = await w.WithRole("admin");
+        await w.Ok(admin, "PATCH", "/admin/settings", new Dictionary<string, long> { ["price_start_car"] = 0, ["price_km_car"] = 1_000 });
+        try
+        {
+            var km = Pricing.RoadKm(30.0444, 31.2357, 30.30, 31.2357);
+            var expected = ((long)Math.Ceiling(1_000 * km) + 499) / 500 * 500;
+            Assert.Equal(expected, (long)(await w.Ok(p, "GET", Quote(30.30)))["suggested"]!);
+        }
+        finally
+        {
+            await w.Ok(admin, "PATCH", "/admin/settings", new Dictionary<string, long> { ["price_start_car"] = 5_000, ["price_km_car"] = 700 });
+        }
+    }
 }
